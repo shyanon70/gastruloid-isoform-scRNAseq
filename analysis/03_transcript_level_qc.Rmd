@@ -1,0 +1,602 @@
+---
+title: "Transcript_argen"
+output: html_document
+date: "2024-10-25"
+---
+
+```{r setup, include=FALSE}
+# Repo setup: all input/output files live in ../data (see data/README.md).
+analysis_dir <- normalizePath(".")
+knitr::opts_knit$set(root.dir = normalizePath("../data"))
+```
+
+```{r}
+library(Seurat)
+library(dplyr)
+library(tidyr)
+library(ggplot2) 
+library(patchwork) 
+library(ggsci)
+library(stringr) #for str_sub
+
+library(biomaRt)
+```
+
+
+```{r}
+transcript_counts = read.csv("NYU_m84190_240730_184722_s4_transcript_count_matrix_ed3.csv",
+                           header = TRUE)
+transcript_counts[1:8,1:8]
+```
+
+```{r}
+dim(transcript_counts)
+```
+ 
+```{r}
+gene_counts = read.csv("NYU_m84190_240730_184722_s4_gene_count_matrix_ed3.csv",
+                           header = TRUE)
+gene_counts[1:8,1:8]
+```
+ 
+```{r}
+dim(gene_counts)
+```
+ 
+```{r}
+#check if all tx gene in gene level
+
+# Raw Ensembl IDs from each matrix
+gene_ids_raw <- gene_counts$X
+tx_gene_ids_raw <- unique(transcript_counts$gene_id)
+
+# How many tx-level gene IDs are NOT in gene-level matrix?
+missing_from_gene <- setdiff(tx_gene_ids_raw, gene_ids_raw)
+length(missing_from_gene)
+
+# Reverse: gene-level IDs not in tx matrix
+missing_from_tx <- setdiff(gene_ids_raw, tx_gene_ids_raw)
+length(missing_from_tx)
+```
+ 
+```{r}
+table(str_sub(transcript_counts$gene_id, start=1, end=8))
+```
+
+```{r}
+transcript_data= transcript_counts
+```
+
+####biomart
+
+```{r}
+# ensembl <- useMart("ensembl", dataset = "hsapiens_gene_ensembl")
+# 
+# gene_annotations <- getBM(attributes = c("ensembl_gene_id", "hgnc_symbol"),
+#                       filters = "ensembl_gene_id",
+#                       values = unique(transcript_data$gene_id), 
+#                       mart = ensembl)
+# 
+# # Check what you retrieved
+# gene_annotations
+```
+
+```{r}
+# saveRDS(gene_annotations, file = "gene_annotations.rds")
+```
+
+```{r}
+gene_annotations= readRDS("gene_annotations.rds")
+head(gene_annotations)
+```
+
+```{r}
+sum(gene_annotations$hgnc_symbol == "")
+sum(is.na(gene_annotations$hgnc_symbol))
+sum(duplicated(gene_annotations$hgnc_symbol))
+sum(duplicated(gene_annotations$ensembl_gene_id))
+```
+
+
+
+#### match orginal transcript_data with biomart ensembl_gene_id
+
+
+```{r}
+# Join transcript data with gene_annotations
+#gene_id from transcript_data matches ensembl_gene_id from gene_annotations
+
+transcript_data <- left_join(transcript_data, gene_annotations, 
+                                  by = c("gene_id" = "ensembl_gene_id")) %>%
+  relocate(hgnc_symbol, .before = 3) # Move hgnc_symbol to the third column
+
+transcript_data[1:8,1:8]
+```
+
+```{r}
+# concatenate hgnc_symbol + transcript_id 
+transcript_data <- transcript_data %>%
+  mutate(transcript_id_hgnc_symbol =
+    paste(hgnc_symbol, transcript_id, sep = "_"),
+    transcript_id
+  )%>%
+  relocate(transcript_id_hgnc_symbol, .after = hgnc_symbol) # Move to the end
+transcript_data[1:8,1:8]
+```
+
+
+```{r}
+#removing the redundant ENSG from transcript_id_hgnc_symbol
+transcript_data <- transcript_data %>%
+  mutate(
+    transcript_id_hgnc_symbol = if_else(
+      str_detect(transcript_id_hgnc_symbol, paste0("^", hgnc_symbol, "_ENSG")),
+      str_replace(transcript_id_hgnc_symbol, "_ENSG[0-9]+_", "_"),
+      transcript_id_hgnc_symbol
+    )
+  )
+transcript_data[1:8,1:8]
+```
+
+```{r}
+transcript_data <- transcript_data %>%
+  # Calculate total counts for each row
+  mutate(total_count = rowSums(across(where(is.numeric)))) %>%
+  
+  # Keep only the row with highest total_count for each transcript_id_hgnc_symbol
+  arrange(transcript_id_hgnc_symbol, desc(total_count)) %>%
+  distinct(transcript_id_hgnc_symbol, .keep_all = TRUE) %>%
+  
+  # Remove helper column
+  dplyr::select(-total_count)
+transcript_data[1:8,1:8]
+```
+
+```{r}
+#gets rid of rows
+dim(transcript_data)
+transcript_data<-filter(transcript_data, hgnc_symbol != "")
+dim(transcript_data)
+```
+
+```{r}
+sum( transcript_data$hgnc_symbol == "")
+```
+
+```{r}
+#checking the repeats for transcript_id
+transcript_data %>%
+  group_by(transcript_id) %>%
+  filter(n() > 1) 
+```
+
+```{r}
+# Replace empty or NA gene symbols with ensembl_transcript_id
+# transcript_data <- transcript_data %>%
+#   mutate(hgnc_symbol = if_else(is.na(hgnc_symbol) | hgnc_symbol == "", 
+#                                gene_id, hgnc_symbol))
+# transcript_data
+
+```
+
+
+```{r}
+# Show every duplicated row
+dup_rows <- transcript_data[duplicated(transcript_data$transcript_id_hgnc_symbol) |
+                            duplicated(transcript_data$transcript_id_hgnc_symbol, fromLast = TRUE), ]
+
+dup_rows
+
+```
+
+```{r}
+# Set transcript_id_hgnc_symbol as rownames
+rownames(transcript_data) <- transcript_data$transcript_id_hgnc_symbol
+transcript_data[1:8,1:8]
+```
+
+
+```{r}
+# Create a new data frame with selected columns
+gene_transcript_mapping <- transcript_data[, c("gene_id", "transcript_id", "hgnc_symbol","transcript_id_hgnc_symbol")]
+
+# View the new data frame
+head(gene_transcript_mapping)
+
+```
+
+```{r}
+#removing the first 4 columns
+transcript_data = transcript_data[,-(1:4)]
+
+transcript_data[1:8,1:8]
+```
+
+```{r}
+dim(transcript_data)
+```
+
+####create seurat object and preprocess
+
+```{r}
+#min.cells = 10 means that a transcript must be detected in at least 10 cells .
+#min.features = 200 means that a cell must have at least 200 transcripts detected to be included in the analysis.
+transcript_argen=CreateSeuratObject(counts = transcript_data, project = "transcript_argen",min.cells = 10, min.features = 200 )
+head(transcript_argen)
+
+```
+
+```{r}
+#total unique features across all cells
+transcript_argen
+```
+
+```{r}
+# Get the transcript IDs present in the Seurat object
+tx_ids <- rownames(transcript_argen)
+tx_df<- data.frame(transcript_id = tx_ids)
+head(tx_df)
+```
+
+```{r}
+gene_transcript_mapping$transcript_id_hgnc_symbol <- gsub("_", "-", gene_transcript_mapping$transcript_id_hgnc_symbol)
+
+tx_df_mapped <- left_join(tx_df,
+    gene_transcript_mapping %>%
+      dplyr::select(transcript_id_hgnc_symbol, hgnc_symbol),
+    by = c("transcript_id" = "transcript_id_hgnc_symbol")
+  )
+
+head(tx_df_mapped)
+```
+
+
+```{r}
+length(unique(tx_df_mapped$hgnc_symbol))
+
+```
+
+```{r}
+tx_df_map<- saveRDS(tx_df_mapped, file = "tx_df_mapped.rds")
+```
+
+```{r}
+grep(pattern = "^MT-", x = rownames(transcript_argen), value = TRUE)
+```
+
+
+```{r}
+#counts: Each value in the matrix tells you how many times a specific transcript was detected in a specific cell.
+#the rownames of the matrix are the gene/transcript names and the colnames are the cell names.
+head(transcript_argen[['RNA']]$count[1:8,1:8])
+```
+
+```{r}
+transcript_argen[["percent.mt"]] <- PercentageFeatureSet(transcript_argen, pattern = "^MT-")
+head(transcript_argen)
+
+```
+
+```{r}
+# Update the orig.ident column in the metadata
+transcript_argen@meta.data$orig.ident <- "transcript_argen"
+
+```
+
+```{r}
+vln_plot=VlnPlot( transcript_argen, features = c("nFeature_RNA", "nCount_RNA", "percent.mt"), ncol = 3)
+vln_plot
+
+output_folder <- "argentag_transcript_figs"
+
+# Create the folder if it doesn't exist
+if (!dir.exists(output_folder)) {
+  dir.create(output_folder)
+}
+ggsave(
+  filename = paste0(output_folder,"/VlnPlot_transcript_argen.png"),
+  plot = vln_plot,
+  width = 6,
+  height =4
+)
+
+#So, yes — every one of those 49,435 transcripts is expressed in at least 10 cells somewhere across all 10,389 cells. BUT — that’s across the entire dataset, not per cell. that si why the nFeature_RNA values are much lower/similar to gene level.
+```
+
+```{r}
+#feature will be the number of transcript detected in each cell
+#ncount will be the total number of transcript counts in each cell
+transcript_argen = subset(transcript_argen, 
+                                subset = nFeature_RNA > 500 & nFeature_RNA < 2000 & nCount_RNA>1000  & percent.mt < 15 )
+transcript_argen
+```
+
+```{r}
+vln_plot<-VlnPlot(transcript_argen, features = c("nFeature_RNA", "nCount_RNA", "percent.mt"), ncol = 3)+theme(aspect.ratio = 1) + plot_annotation(title = "Transcript Argen Violin Plot", theme = theme(
+      plot.title = element_text(size = 16, face = "bold", hjust = 0.5)))
+vln_plot
+
+output_folder <- "argentag_transcript_figs"
+
+ggsave(
+  filename = paste0(output_folder,"/VlnPlot_filtered_transcript_argen.png"),
+  plot = vln_plot,
+  width = 10,
+  height = 8
+)
+```
+
+
+```{r}
+
+transcript_argen = NormalizeData(transcript_argen, 
+                                       normalization.method = "LogNormalize", 
+                                       scale.factor = 10000)
+```
+
+```{r, fig.width=10, fig.height=6}
+
+#these genes are typically the most informative for identifying distinct cell populations thus are crucial for distinguishing between different cell types.
+transcript_argen <- FindVariableFeatures(transcript_argen, selection.method = "vst", nfeatures = 2000)
+
+top10 <- head(x = VariableFeatures(transcript_argen), 10)
+top10
+
+#this function visualizes the expression variability of genes across all cells,
+# helping to identify genes that contribute most to cellular heterogeneity.
+plot1 <- VariableFeaturePlot(transcript_argen)
+
+plot2 <- LabelPoints(plot = plot1, points = top10, repel = TRUE)
+
+CombinePlots(plots = list(plot1, plot2))
+
+```
+
+```{r}
+transcript_argen <- ScaleData(transcript_argen)
+```
+
+```{r}
+#PCA is a linear dimensionality reduction technique. It transforms data into a lower-dimensional space while retaining as much variance as possible, assuming that the data can be represented in a linearly transformed space.
+transcript_argen <- RunPCA(transcript_argen, verbose = FALSE)
+```
+
+```{r}
+#using the ElbowPlot to determine the optimal number of principal components to use by identifying where the plo t starts to plateau
+elbow_plot=ElbowPlot(transcript_argen, ndims=50)+ggtitle("Elbow Plot for Transcript Argen")
+elbow_plot
+
+output_folder <- "argentag_transcript_figs"
+
+ggsave(
+  filename = paste0(output_folder,"/ElbowPlot_transcript_argen.png"),
+  plot = elbow_plot,
+  width = 10,
+  height = 8
+)
+
+```
+
+```{r}
+#non-linear dimensional reduction techniques, such as tSNE and UMAP, are used to visualize high-dimensional data in a two-dimensional space.
+transcript_argen <- RunUMAP(transcript_argen, dims = 1:10)
+```
+
+```{r}
+transcript_argen = FindNeighbors(transcript_argen, dims = 1:10)
+transcript_argen = FindClusters(transcript_argen,
+                                      resolution = c(0.1,0.3, 0.5, 0.7,0.8, 1,1.3))
+```
+
+```{r}
+## Look at cluster IDs of the first 5 cells
+head(Idents(transcript_argen), 5)
+```
+
+```{r}
+DimPlot(transcript_argen, group.by = "RNA_snn_res.1.3", label = TRUE)+ ggtitle("transcript_argen_umap")+  scale_color_igv() 
+
+```
+
+```{r}
+Idents(transcript_argen) <- "RNA_snn_res.0.8"
+head(Idents(transcript_argen))
+```
+
+
+```{r}
+# List of genes of interest
+genes_of_interest <- c("SOX2", "NES", "VIM", "ID3", "NANOG", "POU5F1", "DPPA4", "NODAL", "GDF3", "TDGF1", "TBXT", 
+                       "MIXL1", "EOMES", "KDR", "DLL3", "LHX1", "APLNR", "TBX6", "MESP1", "HAS2", "PDGFRA", 
+                       "SOX17", "PRDM1", "FOXA2", "GATA6", "CXCR4", "NANOS3", "TFAP2C", "CDX2", "GATA3", "KRT7", 
+                       "GATA2", "TBX3", "TFAP2A", "HAND1", "WNT6", "FOXA", "ISL1")
+
+# output_folder <- "feature_plots_transcript"
+# Create the folder if it doesn't exist
+# if (!dir.exists(output_folder)) {
+# dir.create(output_folder)
+# }
+# # Loop over each gene to generate and print feature plots
+# for (gene in genes_of_interest) {
+#   # Match genes in rownames of the Seurat object that end with the gene name after -
+#   matched_genes <- grep(paste0("^", gene, "-"), rownames(transcript_argen), value = TRUE)
+#   
+#   if (length(matched_genes) > 0) {
+#     # Generate feature plots for all matched genes
+#     for (matched_gene in matched_genes) {
+#       plot <- FeaturePlot(transcript_argen, features = matched_gene, cols = c("lightgrey", "blue")) +
+#               ggtitle(paste( matched_gene)) +
+# theme(aspect.ratio = 1)
+# print(plot)
+# 
+# ggsave(filename = file.path(output_folder, paste0("Transcript_", matched_gene, "_UMAP.png")),plot = plot, width = 6, height = 8)
+# }
+# } else {
+# print(paste("No matched genes found for", gene))
+# }
+# }
+
+```
+
+```{r}
+transcript_argen
+```
+
+```{r}
+transcript_argen_meta= transcript_argen@meta.data
+transcript_argen_meta$cell<-rownames(transcript_argen_meta)
+head(transcript_argen_meta)
+```
+
+####
+
+*Transfer labels*
+
+```{r}
+gene_argen <- readRDS(file = "gene_argen.rds")
+gene_argen
+```
+
+```{r}
+head(gene_argen)
+```
+
+
+```{r}
+predicted_ids <- gene_argen$predicted.id
+names(predicted_ids) <- rownames(gene_argen@meta.data) # names = cell barcodes
+
+#Seurat matches based on cell barcodes. So even though you’re adding metadata from gene_argen, as long as both objects share the same barcodes, the right labels will be assigned.
+transcript_argen <- AddMetaData(transcript_argen, metadata = predicted_ids, col.name = "predicted.id")
+head(transcript_argen@meta.data)
+```
+
+```{r}
+transcript_argen
+```
+
+```{r}
+table(transcript_argen$predicted.id, useNA = "always")
+
+```
+
+Remove NA-so lose cells 
+
+```{r}
+# Get barcodes from gene-level and transcript-level subsets
+gene_cells <- rownames(gene_argen@meta.data)
+tx_cells   <- rownames(transcript_argen@meta.data)  # replace with your transcript subset object
+
+# Number of cells in each
+length(gene_cells)
+length(tx_cells)
+
+#  How many are exactly the same
+length(intersect(gene_cells, tx_cells))
+
+```
+
+
+```{r}
+# Convert to a proper metadata column
+transcript_argen$predicted.id <- as.character(transcript_argen$predicted.id)
+
+
+transcript_argen <- subset(transcript_argen, subset = predicted.id != "NA")
+
+head(transcript_argen@meta.data)
+#transcript_argen <- subset(transcript_argen, subset = !is.na(predicted.id))
+
+```
+
+```{r}
+table(transcript_argen$predicted.id, useNA = "always")
+
+```
+
+```{r}
+custom_colors <- c(
+  "Ectoderm" = "blue",      # dark blue
+  "Endoderm" = "gold",      # Yellow
+  "EPI-like" = "darkgrey",       # Light gray
+  "ExE-like" = "forestgreen",      # Green
+  "hPGCLC" = "purple",        # Purple
+  "Mesoderm-1" = "tomato",    # Red-orange
+  "Mesoderm-2" = "deeppink"     # Pink/magenta
+)
+
+
+transcript_argen$predicted.id <- factor(transcript_argen$predicted.id, levels = c(
+  "Ectoderm", "EPI-like", "Mesoderm-1", "Mesoderm-2", "Endoderm", "hPGCLC", "ExE-like"
+))
+```
+
+
+```{r}
+umap=DimPlot(transcript_argen, 
+        reduction = "umap", 
+        group.by = "predicted.id", 
+        label = TRUE) + 
+  theme(aspect.ratio = 1) + 
+  ggtitle("Transcript-Level UMAP with Gene-Based Labels")+ 
+    theme(plot.title = element_text(size = 14))+
+  scale_color_manual(values = custom_colors)
+umap
+
+output_folder <- "argentag_transcript_figs"
+
+ggsave(
+  filename = paste0(output_folder,"/int_argen_ref_transferred_original_transcript_argen.png"),
+  plot = umap,
+  width = 7,
+  height = 4
+)
+```
+
+```{r}
+transcript_argen
+```
+
+```{r}
+#check how many cells is a transcript expressed in
+# Number of cells each transcript is expressed in (count > 0)
+tx_cell_counts <- rowSums(GetAssayData(transcript_argen, layer = "counts") > 0)
+
+# Summary
+summary(tx_cell_counts)
+
+# As a data frame for easier viewing/filtering
+tx_cell_df <- data.frame(
+  transcript = names(tx_cell_counts),
+  n_cells = tx_cell_counts
+) %>% arrange(desc(n_cells))
+
+head(tx_cell_df, 20)
+```
+
+```{r}
+ggplot(tx_cell_df, aes(x = n_cells)) +
+  geom_histogram(bins = 50, fill = "steelblue", color = "white") +
+  scale_x_log10() +
+  labs(
+    title = "Distribution of Cells per Transcript",
+    x = "Number of Cells Expressed In (log10)",
+    y = "Number of Transcripts"
+  ) +
+  theme_classic() +
+  theme(plot.title = element_text(hjust = 0.5, face = "bold"))
+```
+
+```{r}
+#save transcript counts matrix as csv
+ transcript_counts_matrix <- GetAssayData(transcript_argen, layer = "counts")
+ write.csv(as.matrix(transcript_counts_matrix), file = "transcript_argen.csv")
+```
+
+```{r}
+# Save the Seurat object to an RDS file
+saveRDS(transcript_argen, file = "transcript_argen.rds")
+
+```
+
+

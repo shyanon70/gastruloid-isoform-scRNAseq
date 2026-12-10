@@ -1,0 +1,2160 @@
+---
+title: "gene vs transcipt"
+output: html_document
+date: "2025-02-01"
+---
+
+```{r setup, include=FALSE}
+# Repo setup: all input/output files live in ../data (see data/README.md).
+# Scripts read and write files by bare filename, so we point the working
+# directory there. analysis_dir keeps a handle on this folder for helper scripts.
+analysis_dir <- normalizePath(".")
+knitr::opts_knit$set(root.dir = normalizePath("../data"))
+```
+
+
+
+```{r}
+suppressPackageStartupMessages({
+library(Seurat)
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(patchwork) 
+library(biomaRt)
+library(reshape2)
+library(tibble)
+library(pheatmap)
+library(stringr)
+library(ggsci)
+})
+```
+
+####*Combine transcript and gene level in 1 assay with common cells only*
+
+```{r}
+transcript_seurat <- readRDS("transcript_argen.rds")
+transcript_seurat 
+```
+
+```{r}
+head(transcript_seurat)
+```
+
+```{r}
+gene_seurat <- readRDS("gene_argen.rds")
+gene_seurat
+```
+
+```{r}
+head(gene_seurat)
+```
+
+```{r}
+# Extract raw counts for both assays
+gene_counts <- GetAssayData(gene_seurat, assay = "RNA", slot = "counts")
+transcript_counts <- GetAssayData(transcript_seurat, assay = "RNA", slot = "counts")
+```
+
+---
+
+#this is just to see the violin plots for QC metrics before subsetting to common cells, to see how they look before vs after subsetting.
+
+```{r}
+summary(colSums(gene_counts > 0))
+summary(colSums(transcript_counts > 0))
+```
+
+```{r}
+colnames(gene_seurat@meta.data)
+colnames(transcript_seurat@meta.data)
+```
+
+```{r}
+meta_gene_pre <- gene_seurat@meta.data %>%
+  mutate(cell = rownames(.),
+         assay = "gene") %>%
+  dplyr::select(cell, assay, nFeature_RNA, nCount_RNA, percent.mt) %>% 
+  dplyr::rename(
+  nFeature = nFeature_RNA,
+  nCount   = nCount_RNA
+)
+
+meta_transcript_pre <- transcript_seurat@meta.data %>%
+  mutate(cell = rownames(.),
+         assay = "transcript") %>%
+  dplyr::select(cell, assay, nFeature_RNA, nCount_RNA, percent.mt) %>% 
+  dplyr::rename(
+  nFeature = nFeature_RNA,
+  nCount   = nCount_RNA
+)
+
+metadata_pre <- bind_rows(meta_gene_pre, meta_transcript_pre)
+metadata_pre
+```
+
+```{r}
+violin_pre_long <- metadata_pre %>%
+  pivot_longer(
+    cols = c(nFeature, nCount, percent.mt),
+    names_to = "metric",
+    values_to = "value"
+  ) %>%
+  mutate(
+    metric = factor(metric,
+                    levels = c("nFeature", "nCount", "percent.mt"))
+  )
+
+violin_plot_pre <- ggplot(violin_pre_long, aes(x = assay, y = value, fill = assay)) +
+  geom_violin(scale = "width", trim = TRUE) +
+  geom_boxplot(width = 0.1, outlier.shape = NA, color = "black") +
+  facet_wrap(~metric, scales = "free_y") +
+  theme_minimal() +
+  scale_fill_manual(values = c("gene" = "lightgreen", "transcript" = "lightblue")) +
+  labs(x = "", y = "Value", title = "Gene vs Transcript QC (Before Cell Intersection)") +
+  theme(
+    strip.text = element_text(size = 12, face = "bold"),
+    axis.text.x = element_text(angle = 45, hjust = 1),
+    legend.position = "none"
+  )
+
+violin_plot_pre
+
+output_folder <- "gene_vs_transcript_figs"
+ggsave(
+  filename = paste0(output_folder,"/violin_plot_gene_vs_transcript_pre_intersection.png"),
+  plot = violin_plot_pre,
+  width = 5.5,
+  height = 2.5,
+  dpi = 300
+)
+```
+
+---
+```{r}
+
+common_cells <- intersect(colnames(gene_counts), colnames(transcript_counts))
+
+# Subset counts to keep only matched cells
+gene_counts <- gene_counts[, common_cells]
+transcript_counts <- transcript_counts[, common_cells]
+dim(gene_counts)
+dim(transcript_counts)
+```
+
+```{r}
+
+```
+
+```{r}
+meta_gene <- gene_seurat@meta.data[common_cells, ] %>%
+  dplyr::rename(
+    nFeature = nFeature_RNA,
+    nCount   = nCount_RNA
+  ) %>%
+  rename_with(~paste0("gene_", .)) # Add "gene_" prefix to column names
+
+meta_transcript <- transcript_seurat@meta.data[common_cells, ] %>%
+  dplyr::rename(
+    nFeature = nFeature_RNA,
+    nCount   = nCount_RNA
+  ) %>%
+  rename_with(~paste0("transcript_", .))
+
+metadata_common <- cbind(meta_gene, meta_transcript)
+
+
+head(metadata_common)
+```
+
+
+```{r}
+# Each assay (like "gene" or "transcript") within a Seurat object shares the same set of cells (columns of the count matrices), and these must have the exact same cell names (barcodes).
+
+# Create Seurat object with gene expression as the primary assay
+combined_seurat <- CreateSeuratObject(counts = gene_counts, assay = "gene", meta.data = metadata_common)
+head(combined_seurat@meta.data)
+```
+
+
+```{r}
+# Add transcript-level expression as a new assay
+combined_seurat[["transcript"]] <- CreateAssayObject(counts = transcript_counts)
+combined_seurat
+```
+
+```{r}
+combined_seurat <- NormalizeData(combined_seurat, assay = "gene", verbose = FALSE)
+combined_seurat <- NormalizeData(combined_seurat, assay = "transcript", verbose = FALSE)
+
+combined_seurat <- FindVariableFeatures(combined_seurat, assay = "gene", selection.method = "vst", nfeatures = 2000, verbose = FALSE)
+combined_seurat <- FindVariableFeatures(combined_seurat, assay = "transcript", selection.method = "vst", nfeatures = 2000, verbose = FALSE)
+```
+
+
+```{r}
+combined_seurat <- ScaleData(combined_seurat, assay = "gene", verbose = FALSE)
+combined_seurat <- ScaleData(combined_seurat, assay = "transcript", verbose = FALSE)
+
+combined_seurat <- RunPCA(combined_seurat, assay = "gene", reduction.name = "pca_gene",verbose = FALSE)
+combined_seurat <- RunPCA(combined_seurat, assay = "transcript", reduction.name = "pca_transcript",verbose = FALSE)
+
+
+combined_seurat <- RunUMAP(combined_seurat, assay = "gene", reduction = "pca_gene", reduction.name = "umap_gene", dims = 1:10, verbose = FALSE)
+combined_seurat <- RunUMAP(combined_seurat, assay = "transcript", reduction = "pca_transcript",reduction.name = "umap_transcript",dims = 1:10, verbose = FALSE)
+```
+
+```{r}
+nrow(GetAssayData(combined_seurat, assay = "gene", slot = "counts"))
+
+```
+
+```{r}
+nrow(GetAssayData(combined_seurat, assay = "transcript", slot = "counts"))
+
+```
+
+```{r}
+combined_seurat
+```
+
+```{r}
+head(combined_seurat@meta.data)
+```
+
+```{r}
+# Add cell ID as a column
+metadata_common$cell <- rownames(metadata_common)
+
+# Select relevant columns for gene and transcript
+violin_data <- metadata_common[, c("cell", "gene_nFeature", "gene_nCount", "gene_percent.mt", "transcript_nFeature", "transcript_nCount", "transcript_percent.mt")]
+head(violin_data)
+```
+
+```{r}
+#Pivot all columns except cell
+violin_data_long <- violin_data %>%
+  pivot_longer(
+    cols = -cell,
+    names_to = c("assay", "metric"),
+    names_pattern = "(gene|transcript)_(.*)",
+    values_to = "value") %>%
+  mutate(
+    metric = factor(
+      metric,
+      levels = c("nFeature", "nCount", "percent.mt")
+    )
+  )
+head(violin_data_long)
+```
+
+```{r}
+# Mean features detected per cell for each assay
+mean(combined_seurat@meta.data$gene_nFeature)
+mean(combined_seurat@meta.data$transcript_nFeature)
+
+# Also total features in each assay
+nrow(GetAssayData(combined_seurat, assay = "gene", slot = "counts"))
+nrow(GetAssayData(combined_seurat, assay = "transcript", slot = "counts"))
+```
+
+```{r}
+summary(colSums(gene_counts > 0))
+summary(colSums(transcript_counts > 0))
+```
+```{r}
+#also mean reads per cell
+
+
+```
+
+```{r}
+ggplot <- ggplot(violin_data_long, aes(x = assay, y = value, fill = assay)) +
+  geom_violin(scale = "width", trim = TRUE) +
+  geom_boxplot(width = 0.1, outlier.shape = NA, color = "black") +
+  facet_wrap(~metric, scales = "free_y") +
+  theme_minimal() +
+  scale_fill_manual(values = c("gene" = "lightgreen", "transcript" = "lightblue")) +  
+  labs(x = "Assay", y = "") +
+  theme(
+    strip.text = element_text(size = 11, face = "bold"), # smaller facet labels
+    axis.text.x = element_text(angle = 45, hjust = 1, size = 7.5),  # smaller x-axis text
+    axis.title.x = element_text(size = 8, face = "bold"), 
+    axis.text.y = element_text(size = 7),
+    legend.position = "right",
+  legend.title = element_text(size = 8),
+  legend.text = element_text(size = 7.5),
+  legend.key.size = unit(0.4, "cm")
+)
+
+ggplot
+
+output_folder <- "gene_vs_transcript_figs"
+
+ggsave(
+  filename = paste0(output_folder,"/violin_plot_gene_vs_transcript.png"),
+  plot = ggplot,
+  width = 6,
+  height = 2.5,
+  dpi = 300
+)
+```
+
+```{r}
+length(unique(rownames(gene_seurat)))
+length(unique(rownames(transcript_seurat)))
+```
+
+
+```{r}
+# manual calculation
+gene_features <- colSums(GetAssayData(gene_seurat, slot = "counts") > 0)
+head(gene_features)
+
+transcript_features <- colSums(GetAssayData(transcript_seurat, slot = "counts") > 0)
+head(transcript_features)
+```
+
+###*Correlation matrix between these QC metrics for each cell*
+
+
+```{r}
+library(ggplot2)
+library(patchwork)
+
+df <- metadata_common   # already constructed earlier
+
+# Helper function to make one correlation scatterplot
+make_corr_plot <- function(df, gene_col, transcript_col, xlab, ylab, title){
+  ggplot(df, aes_string(x = gene_col, y = transcript_col)) +
+    geom_point(alpha = 0.25, size = 0.7) +
+    geom_smooth(method = "lm", se = FALSE, color = "red", size = 1) +
+    geom_abline(slope = 1, intercept = 0, linetype = "dashed") +
+    labs(
+      x = xlab,
+      y = ylab,
+      title = title
+    ) +
+    theme_minimal(base_size = 8.5) +  # reduced from 13
+    theme(
+      axis.title.x = element_text(size = 8.5),   # shrink x label
+      axis.title.y = element_text(size = 8.5),   # shrink y label
+      plot.margin = margin(t = 5, r = 10, b = 5, l = 5, unit = "pt")
+    )
+}
+
+```
+
+```{r}
+p1 <- make_corr_plot(
+  df,
+  "gene_nFeature_RNA",
+  "transcript_nFeature_RNA",
+  "nFeature_RNA (Gene)",
+  "nFeature_RNA (Transcript)",
+  "nFeatures"
+)
+
+p2 <- make_corr_plot(
+  df,
+  "gene_nCount_RNA",
+  "transcript_nCount_RNA",
+  "nCount_RNA (Gene)",
+  "nCount_RNA (Transcript)",
+  "nCount"
+)
+
+p3 <- make_corr_plot(
+  df,
+  "gene_percent.mt",
+  "transcript_percent.mt",
+  "percent.mt (Gene)",
+  "percent.mt (Transcript)",
+  "percent.mt"
+)
+
+final_plot <- p1 + p2 + p3 + plot_layout(ncol = 3)
+
+final_plot
+
+ggsave(
+  filename = "gene_vs_transcript_figs/correlation_gene_vs_transcript.png",
+  plot = final_plot,
+  width = 5.5,
+  height = 2,
+  dpi = 300
+)
+```
+
+
+```{r}
+r2_feature <- cor(df$gene_nFeature_RNA, df$transcript_nFeature_RNA)^2
+r2_count   <- cor(df$gene_nCount_RNA, df$transcript_nCount_RNA)^2
+r2_mt      <- cor(df$gene_percent.mt, df$transcript_percent.mt)^2
+
+r2_feature
+r2_count
+r2_mt
+```
+
+```{r}
+quantile(df$gene_nFeature_RNA, c(0.25, 0.5, 0.75))
+quantile(df$gene_nCount_RNA, c(0.25, 0.5, 0.75))
+```
+
+```{r}
+quantile(df$transcript_nFeature_RNA, c(0.25, 0.5, 0.75))
+quantile(df$transcript_nCount_RNA, c(0.25, 0.5, 0.75))
+```
+
+
+####*Annotation for both gene and transcript in the combined_seurat object/common cells only*
+
+
+```{r}
+DefaultAssay(combined_seurat) <- "transcript"
+combined_seurat
+```
+```{r}
+head(combined_seurat@meta.data)
+```
+
+
+```{r}
+custom_colors <- c(
+  "Ectoderm" = "blue",      # dark blue
+  "Endoderm" = "gold",      # Yellow
+  "EPI-like" = "darkgrey",       # Light gray
+  "ExE-like" = "forestgreen",      # Green
+  "hPGCLC" = "purple",        # Purple
+  "Mesoderm-1" = "tomato",    # Red-orange
+  "Mesoderm-2" = "deeppink"     # Pink/magenta
+)
+
+combined_seurat$transcript_predicted.id <- factor(combined_seurat$transcript_predicted.id, levels = c(
+  "Ectoderm", "EPI-like", "Mesoderm-1", "Mesoderm-2", "Endoderm", "hPGCLC", "ExE-like"
+))
+
+DimPlot(combined_seurat, reduction = "umap_transcript", group.by = "transcript_predicted.id", label=TRUE) +
+  ggtitle("Transcript based UMAP") +
+  theme(aspect.ratio = 1,plot.title = element_text(size = 16)) +  scale_color_manual(values = custom_colors)
+
+output_folder <- "gene_vs_transcript_figs"
+
+ggsave(
+  filename = paste0(output_folder, "/transcript_assay_predicted_labels_common_cells.png"),
+  plot = last_plot(),
+  width = 6,
+  height = 6,
+  dpi = 300
+)
+```
+
+
+```{r}
+DefaultAssay(combined_seurat) <- "gene"
+
+
+DimPlot(combined_seurat, reduction = "umap_gene", label=TRUE,group.by = "gene_predicted.id") +
+  ggtitle("Gene based UMAP") +
+  theme(aspect.ratio = 1,plot.title = element_text(size = 17)) +  scale_color_manual(values = custom_colors)
+
+output_folder <- "gene_vs_transcript_figs"
+
+ggsave(
+  filename = paste0(output_folder, "/gene_assay_predicted_labels_common_cells.png"),
+  plot = last_plot(),
+  width = 6,
+  height = 6,
+  dpi = 300
+)
+```
+
+
+
+
+```{r}
+unique(duplicated(colnames(combined_seurat)))
+```
+
+```{r}
+table(combined_seurat$transcript_predicted.id == combined_seurat$gene_predicted.id)
+```
+ 
+```{r}
+table(Idents(combined_seurat))
+```
+
+---
+
+###
+
+```{r}
+#total cells in each cluster make barplots
+table(combined_seurat$transcript_predicted.id)
+
+```
+
+
+```{r}
+# Barplot for transcript_predicted.id as percentage
+
+transcript_cluster_counts <- as.data.frame(
+  table(combined_seurat$transcript_predicted.id)
+)
+
+colnames(transcript_cluster_counts) <- c("cluster", "n_cells")
+
+# Calculate percentage
+transcript_cluster_counts$percent <- 
+  100 * transcript_cluster_counts$n_cells / 
+  sum(transcript_cluster_counts$n_cells)
+
+ggplot(transcript_cluster_counts,
+       aes(x = cluster, y = percent, fill = cluster)) +
+  geom_bar(stat = "identity") +
+  geom_text(aes(label = paste0(round(percent, 1), "%")),
+            vjust = -0.3,
+            size = 4,
+            fontface = "bold") +
+  scale_fill_manual(values = custom_colors) +
+  theme_minimal() +
+  labs(title = "Cell Percentage per Cluster",
+       x = "Clusters",
+       y = "Percentage of Cells (%)") +
+  theme(legend.position = "none",
+        axis.text.x = element_text(angle = 45, hjust = 1))
+
+output_folder <- "gene_vs_transcript_figs"
+
+ggsave(
+  filename = paste0(output_folder, "/cluster_percent_barplot.png"),
+  plot = last_plot(),
+  width = 7,
+  height = 5,
+  dpi = 300
+)
+
+```
+
+```{r}
+ggplot(transcript_cluster_counts,
+       aes(x = percent, y = " ", fill = cluster)) +
+  geom_bar(stat = "identity", width = 0.7,
+           position = position_stack(reverse = TRUE)) +
+
+geom_text(
+  aes(label = paste0(round(percent,1), ""),  vjust = ifelse(percent < 2, 3, 0.5)),  # shift small ones up),
+  position = position_stack(vjust = 0.5, reverse = TRUE),
+  color = "white",
+  fontface = "bold",
+  size = 7
+) +
+
+  scale_fill_manual(values = custom_colors) +
+
+  labs(
+    title = "     Cell Composition by Cluster",
+    x = "Percentage (%)",
+    y = " ")+
+
+  theme_minimal() +
+theme(
+  plot.title = element_text(size = 25, face = "bold"),
+  axis.text.x = element_text(size = 13),
+  axis.title.x = element_text(size = 15),
+  legend.text = element_text(size = 17),
+  #no legend title
+  legend.title = element_blank(),
+  legend.position = "bottom"
+)
+
+output_folder <- "gene_vs_transcript_figs"
+ggsave(
+  filename = paste0(output_folder, "/cluster_percent_barplot.png"),
+  plot = last_plot(),
+  width = 8,
+  height = 5,
+  dpi = 300
+)
+```
+
+
+#### *Genes with and without transcript and their expression*
+
+
+```{r}
+head(combined_seurat)
+```
+
+```{r}
+#just making a dataframe for mapping transcript IDs to gene symbols
+
+# Extract raw transcript names
+transcript_ids <- rownames(combined_seurat[["transcript"]])
+
+# Extract gene symbols by removing ENST part
+gene_symbols <- transcript_ids %>%
+  gsub("-ENST[0-9]+.*", "", .) %>%                      # Remove ENST-style suffix
+  gsub("-[0-9]+-[0-9]+-[0-9]+$", "", .) # Remove coordinate-like suffix
+
+# Make a dataframe for mapping transcript ID to gene symbol
+transcript_gene_df <- data.frame(
+  transcript_id = transcript_ids,
+  gene_symbol = gene_symbols
+)
+
+head(transcript_gene_df)
+
+```
+
+
+```{r}
+#just checking how many unique gene symbols are there in the transcript assay
+
+# Extract unique gene symbols from the transcript_gene_df
+transcript_gene_symbols <- unique(transcript_gene_df$gene_symbol)
+length(transcript_gene_symbols)
+```
+
+```{r}
+
+
+# Extract gene IDs from the 'gene' assay
+gene_ids <- rownames(combined_seurat[["gene"]])
+
+# Genes with transcript match
+#intersect(x, y) finds all rows in both x and y.
+genes_with_transcript <- intersect(gene_ids, transcript_gene_symbols)
+length(genes_with_transcript)
+
+# genes without transcript 
+#setdiff(x, y) finds all rows in x that aren't in y.
+genes_without_transcripts <- setdiff(gene_ids, transcript_gene_symbols)
+length(genes_without_transcripts)
+```
+
+
+```{r}
+##calculation
+
+# Extract gene assay count matrix
+gene_count_common <- GetAssayData(combined_seurat, assay = "gene", slot = "counts")
+
+# Sum counts across all cells for each gene (total expression)
+gene_total_counts <- rowSums(gene_count_common)
+
+# Create a dataframe
+gene_expression_df <- data.frame(
+  gene_id = names(gene_total_counts),
+  total_counts = gene_total_counts,
+  has_transcript = ifelse(names(gene_total_counts) %in% genes_with_transcript, "With transcript", "Without transcript")
+)
+head(gene_expression_df)
+
+```
+
+```{r}
+# rename for clarity
+
+gene_expression_df <- gene_expression_df %>%
+  dplyr::rename(isoform_status = has_transcript)
+
+gene_expression_df$isoform_status <- recode(
+  gene_expression_df$isoform_status,
+  "With transcript" = "Detected isoform(s)",
+  "Without transcript" = "No isoform detected"
+)
+head(gene_expression_df)
+```
+
+```{r}
+gene_transcript_counts=gene_expression_df %>%
+  count(isoform_status) 
+
+gene_transcript_counts
+```
+
+```{r}
+plot=ggplot(gene_transcript_counts, aes(x = isoform_status, y = n, fill = isoform_status)) +
+  geom_bar(stat = "identity") +
+  labs(title = "Gene Counts Based on Isoform Detection", x = "Isoform Detection Status", y = "Number of Genes") +
+  theme_minimal() 
+plot
+output_folder <- "gene_vs_transcript_figs"
+
+ggsave(plot, filename = paste0(output_folder, "/gene_counts_by_transcript_status.png"), width = 5, height = 3, dpi = 300)
+```
+
+
+```{r}
+#fill aesthetic controls the inside color of the violins.
+violin_plot=ggplot(gene_expression_df, aes(x = isoform_status, y = total_counts, fill = isoform_status)) +
+  geom_violin(trim = FALSE) + #ensures the violins are not cut at the extremes — full density is shown even if it’s long-tailed.
+  scale_y_log10() + 
+  labs(title = "Total gene expression",
+       y = "Total counts (log10) ", x = "") +
+  theme_minimal()
+violin_plot
+
+
+output_folder <- "gene_vs_transcript_figs"
+
+ggsave(
+  filename = paste0(output_folder,"/gene_expn.png"),
+  plot = violin_plot,
+  width = 10,
+  height = 6,
+  dpi = 300
+)
+
+#10, 1000, 100000
+```
+
+
+```{r}
+# Violin plot of total_counts by has_transcript status
+ggplot(gene_expression_df, aes(x = isoform_status, y = total_counts)) +
+  geom_violin(trim = FALSE) +
+  geom_jitter(width = 0.2, alpha = 0.3, size = 0.5) +
+  labs(
+    title = "Gene Expression Distribution",
+    x = "Isoform Detection Status",
+    y = "Total Counts"
+  ) +
+  theme_minimal()
+```
+
+
+#### check the fraction of cells detected per gene
+
+
+```{r}
+# Gene count matrix (genes × cells)
+gene_counts <- GetAssayData(
+  combined_seurat,
+  assay = "gene",
+  slot = "counts"
+)
+gene_counts[1:5, 1:5]
+```
+
+```{r}
+transcript_info=readRDS("transcript_info.rds")
+head(transcript_info)
+```
+
+```{r}
+# Total number of cells
+n_cells <- ncol(gene_counts)
+
+# Fraction of cells detected per gene
+gene_frac_detected <- rowSums(gene_counts > 0) / n_cells
+
+gene_frac_df <- tibble(
+  gene_id = rownames(gene_counts),
+  frac_cells_detected = gene_frac_detected
+)
+
+head(gene_frac_df)
+```
+
+```{r}
+# gene_frac_cutoff= mutate(gene_frac_df, frac_cells_detected= if_else(frac_cells_detected>0.2, 0.2, frac_cells_detected))
+# gene_frac_cutoff
+```
+
+
+
+```{r}
+# ---- Group into categories based on fraction detected ----
+gene_frac_cutoff <- gene_frac_df %>%
+  mutate(
+    frac_cells_groups = case_when(
+      frac_cells_detected < 0.01 ~ "0-0.01",
+      frac_cells_detected < 0.05 ~ "0.01-0.05",
+      frac_cells_detected < 0.1 ~ "0.05-0.1",
+      frac_cells_detected >= 0.1 ~ "0.1+"
+    )
+  ) %>%
+  # ---- FIX: enforce correct order (LOW → HIGH) ----
+  mutate(
+    frac_cells_groups = factor(
+      frac_cells_groups,
+      levels = c("0-0.01", "0.01-0.05", "0.05-0.1", "0.1+")
+    )
+  )
+head(gene_frac_cutoff)
+```
+
+
+```{r}
+gene_frac_cutoff %>%
+  count(frac_cells_groups) %>%
+  ggplot(aes(x = n, y = "Genes", fill = frac_cells_groups)) +
+ geom_bar(
+    stat = "identity",
+    width = 0.7,
+    position = position_stack(reverse = TRUE)   # FIX stacking direction
+  )+
+  scale_fill_brewer(
+    palette = "Blues",
+     direction = 1,   # light → dark (low → high)
+    name = "Fraction detected"
+  ) +
+  labs(
+    x = "Number of genes",
+    y = ""
+  ) +
+  theme_minimal()
+
+#save
+output_folder <- "gene_vs_transcript_figs"
+ggsave(
+  filename = paste0(output_folder, "/gene_frac_cells_detected_histogram.png"),
+  plot = last_plot(),
+  width = 5,
+  height = 2.5,
+  dpi = 300
+)
+
+```
+
+
+---
+
+
+```{r}
+# Transcript count matrix (transcripts × cells)
+transcript_counts <- GetAssayData(
+  combined_seurat,
+  assay = "transcript",
+  slot = "counts"
+)
+transcript_counts[1:5, 1:5]
+```
+
+```{r}
+n_cells <- ncol(transcript_counts)
+
+# Fraction of cells detected per transcript
+transcript_frac_detected <- rowSums(transcript_counts > 0) / n_cells
+
+transcript_frac_df <- tibble(
+  transcript_id = rownames(transcript_counts),
+  frac_cells_detected = transcript_frac_detected
+)
+
+head(transcript_frac_df)
+```
+
+```{r}
+# tx_frac_cutoff= mutate(transcript_frac_df, frac_cells_detected= if_else(frac_cells_detected>0.10, 0.10, frac_cells_detected))
+# tx_frac_cutoff
+
+#group into categories based on fraction detected
+tx_frac_cutoff <- transcript_frac_df %>%
+  mutate(
+    frac_cells_groups = case_when(
+      frac_cells_detected < 0.01 ~ "0-0.01",
+      frac_cells_detected < 0.05 ~ "0.01-0.05",
+      frac_cells_detected < 0.1 ~ "0.05-0.1",
+      frac_cells_detected >= 0.1 ~ "0.1+"
+    )
+  ) %>%
+  mutate(
+    frac_cells_groups = factor(
+      frac_cells_groups,
+      levels = c("0-0.01", "0.01-0.05", "0.05-0.1", "0.1+")
+    )
+  )
+head(tx_frac_cutoff)
+```
+
+```{r}
+tx_frac_plot <- tx_frac_cutoff %>%
+  count(frac_cells_groups) %>%
+  ggplot(aes(x = n, y = "Transcripts", fill = frac_cells_groups)) +
+
+  geom_bar(
+    stat = "identity",
+    width = 0.7,
+    position = position_stack(reverse = TRUE)
+  ) +
+
+  scale_fill_brewer(
+    palette = "Blues",
+    direction = 1,
+    name = "Fraction detected"
+  ) +
+
+  labs(
+    x = "Number of transcripts",
+    y = ""
+  ) +
+
+  theme_minimal() +
+  theme(
+    axis.text.y = element_text(angle = 90, vjust = 0.5, size = 8)
+  )
+
+tx_frac_plot
+
+#save
+output_folder <- "gene_vs_transcript_figs"
+ggsave(
+  filename = paste0(output_folder, "/transcripts_frac_cells_detected_histogram.png"),
+  plot = last_plot(),
+  width = 5,
+  height = 2.5,
+  dpi = 300
+)
+
+```
+
+---
+
+
+
+#### more comparision for gene vs transcripts for slides
+
+
+```{r}
+head(gene_expression_df)
+```
+
+
+```{r}
+
+# Count transcripts per gene symbol
+transcript_counts_per_gene <- table(transcript_gene_df$gene_symbol)
+
+#gene_expression_df$gene_id gives a vector of gene names.
+#transcript_counts_per_gene[...] returns the transcript count for each gene name.
+gene_expression_df$transcript_counts_per_gene <- transcript_counts_per_gene[gene_expression_df$gene_id]
+
+# Replace NAs ( 0 isoform detected) with 0
+gene_expression_df$transcript_counts_per_gene[is.na(gene_expression_df$transcript_counts_per_gene)] <- 0
+head(gene_expression_df)
+```
+
+
+```{r}
+
+#case_when(...) assigns the group labels.
+#factor(..., levels = ...) ensures the plotting order is exactly how you want it:0 → 1 → >1
+gene_expression_df <- gene_expression_df %>%
+  mutate(
+    isoform_group = factor(case_when(
+      transcript_counts_per_gene == 0 ~ "0 isoform",
+      transcript_counts_per_gene == 1 ~ "1 isoform",
+      transcript_counts_per_gene == 2 ~ "2 isoforms",
+      transcript_counts_per_gene == 3 ~ "3 isoforms",
+      transcript_counts_per_gene == 4 ~ "4 isoforms",
+      transcript_counts_per_gene > 4  ~ ">4 isoforms"
+    ), levels = c("0 isoform", "1 isoform", "2 isoforms", "3 isoforms", "4 isoforms", ">4 isoforms"))
+  )
+
+head(gene_expression_df)
+```
+
+
+```{r}
+library(scales)
+
+# Plot
+violin_plot_grouped <- ggplot(
+  gene_expression_df,
+  aes(
+    x = factor(isoform_group),
+    y = total_counts,
+    fill = isoform_group
+  )
+) +
+  geom_violin(trim = FALSE) +
+  geom_boxplot(width = 0.1, outlier.shape = NA) +
+  scale_y_log10(labels = label_number()) + #label_number() formats the y-axis labels in a more readable way 
+  theme_minimal() +
+  theme(legend.position = "none")+
+  
+  ylab("Total counts (log10)") +
+# xlab("Isoform group") +
+scale_fill_brewer(
+  palette = "Blues",
+  name = "Isoform group"
+)
+
+# Show plot
+violin_plot_grouped
+
+# Save
+ggsave(
+  filename = paste0(output_folder, "/gene_expn_by_transcript_count.png"),
+  plot = violin_plot_grouped,
+  width = 5,
+  height = 3,
+  dpi = 300
+)
+
+```
+
+
+
+```{r}
+# Number of cells in the gene assay
+num_cells <- ncol(combined_seurat)
+
+# Calculate average expression per cell for each gene
+gene_expression_df$avg_count_per_cell <- gene_expression_df$total_counts / num_cells
+
+```
+
+```{r}
+
+#here i have gradient but my data actually categorical group so this plot is just to see how the code would look like if i wanted gradient
+# Plot: y-axis is average count per isoform (log10)
+violin_plot_avg_isoform <- ggplot(gene_expression_df, aes(x = factor(isoform_group), y = avg_count_per_cell, fill = as.numeric(isoform_group))) +
+  geom_violin(trim = FALSE) +
+  # scale_y_log10(labels = label_number()) +
+  geom_boxplot(width = 0.1, outlier.shape = NA) +
+  theme_minimal() +
+  ylab("Average count per cell") +
+  scale_fill_gradient(
+    name = "Isoform group",
+    low = "lightblue",
+    high = "darkblue",
+    labels = levels(gene_expression_df$isoform_group)
+  )
+
+violin_plot_avg_isoform
+
+
+```
+
+```{r}
+# Plot: y-axis is average count per isoform (log10)
+violin_plot_avg_isoform <- ggplot(gene_expression_df, aes(x = factor(isoform_group), y = avg_count_per_cell, fill = isoform_group) )+
+  geom_violin(trim = FALSE) +
+  geom_boxplot(width = 0.1, outlier.shape = NA) +
+   scale_y_log10(labels = label_number()) +
+  theme_minimal() +
+  theme(legend.position = "none") + #no legend
+  
+   ylab("Average count per cell (log10)") +
+    xlab("Isoform group") +
+scale_fill_brewer(
+  palette = "Blues",
+  # name = "Isoform group"
+)
+
+
+violin_plot_avg_isoform
+
+# Save plot
+ggsave(
+  filename = paste0(output_folder, "/gene_avg_expn_by_transcript_count_log10.png"),
+  plot = violin_plot_avg_isoform,
+  width = 6,
+  height = 3,
+  dpi = 300
+)
+
+```
+
+
+```{r}
+
+#this is to check the log vs non-log avg counts
+gene_expression_df <- gene_expression_df %>%
+  mutate(
+    avg_count_per_cell_log10 = log10(avg_count_per_cell + 1e-6)  # small offset avoids log(0)
+  )
+
+
+# Show a side-by-side preview for each isoform group
+gene_expression_df %>%
+    dplyr::select(isoform_group, avg_count_per_cell, avg_count_per_cell_log10)
+
+```
+
+```{r}
+# Extract log-normalized data from "data" slot (log1p-transformed)
+#Normalization in single-cell RNA-seq is typically done across cells, not across genes.
+
+gene_norm_log <- GetAssayData(combined_seurat, assay = "gene", slot = "data")
+gene_norm_log[1:5, 1:5]  # Display first 5 rows and columns
+
+# Reverse log1p: get back to normalized counts before log transformation (exponential minus 1)
+#log1p(x) is just the natural log (log base e) of x + 1
+#log1p(x) = log(x + 1)
+
+gene_norm <- expm1(gene_norm_log)  # same as (exp(x) - 1)
+gene_norm[1:5, 1:5]  
+
+```
+
+```{r}
+# Total normalized counts per gene across all cells
+gene_total_norm_counts <- rowSums(gene_norm)
+
+# Average normalized expression per cell for each gene
+gene_avg_norm_counts <- gene_total_norm_counts / ncol(gene_norm)
+
+```
+
+```{r}
+# Add normalized total and average expression to dataframe
+gene_expression_df$total_norm_counts <- gene_total_norm_counts[gene_expression_df$gene_id]
+gene_expression_df$avg_norm_count_per_cell <- gene_avg_norm_counts[gene_expression_df$gene_id]
+
+```
+
+
+```{r}
+# Count number of genes in each isoform group
+gene_isoform_summary <- gene_expression_df %>%
+  count(isoform_group)
+
+print(gene_isoform_summary)
+```
+
+```{r}
+plot <- ggplot(gene_isoform_summary,
+               aes(x = n, y = "", fill = isoform_group)) + #n is the count of genes in each isoform group
+  geom_bar(stat = "identity", color = "white", size = 1, #geombar will create horizontal bars. 
+  position = position_stack(reverse = TRUE)) +
+  
+  theme_minimal() +
+  labs(
+    title = "Detected isoforms per gene",
+    x = "Number of Genes",
+    y = "") +
+scale_fill_brewer(
+  palette = "Blues",
+  name = "",
+  direction = 1, #reverses the color order so that the darkest blue corresponds to the group with the most genes
+  guide = guide_legend(reverse = FALSE))
+
+plot
+
+ggsave(plot, filename = paste0(output_folder, "/gene_counts_by_isoform_group.png"), width = 6.5, height = 3, dpi = 300)
+```
+
+
+```{r}
+# Create separate dataframes
+genes_0_isoform <- gene_expression_df %>% filter(isoform_group == "0 isoform")
+genes_1_isoform <- gene_expression_df %>% filter(isoform_group == "1 isoform")
+genes_gt1_isoform <- gene_expression_df %>% filter(isoform_group == ">1 isoform")
+
+head(genes_0_isoform)
+head(genes_1_isoform)
+head(genes_gt1_isoform )
+```
+
+
+```{r}
+saveRDS(combined_seurat, file = "combined_seurat.rds")
+```
+
+
+---
+
+###gene length
+
+```{r}
+ library(rtracklayer)
+ library(dplyr)
+
+# Import GFF
+gff <- import("NYU_m84190_240730_184722_s4_isoform_annotated_ed3.gff3")
+
+# Convert Parent column to character if it's a list
+gff$Parent <- sapply(gff$Parent, paste, collapse = ",")
+head(gff)
+```
+
+
+
+```{r}
+# Extract exons only
+exons <- gff[gff$type == "exon"]
+
+# Extract transcript ID from Parent column
+exons$exon_transcript_id <- sapply(strsplit(exons$Parent, ","), `[`, 1)
+
+# Convert to dataframe
+exons <- as.data.frame(exons)
+head(exons)
+```
+
+
+```{r}
+tx_df <- exons %>%
+  dplyr::select(
+    seqnames, #sequence name (chromosome)
+    exon_transcript_id,
+    exon_id,
+    start,
+    end,
+    width,
+    strand,
+    rank
+  )
+
+head(tx_df)
+```
+
+
+```{r}
+#remove the "transcripts"  from transcript_id of merged_df 
+#gsub(pattern, replacement, x) replaces all occurrences of the pattern in x with the replacement. 
+#gsub vs sub: gsub replaces all occurrences, while sub replaces only the first occurrence.
+tx_df <- tx_df %>%
+  mutate(
+    exon_transcript_id = gsub("transcript:", "", exon_transcript_id),
+    ensembl_gene_id = sub("_.*", "", exon_transcript_id)
+  )
+
+head(tx_df)
+```
+
+
+```{r}
+gene_annotations= readRDS("gene_annotations.rds")
+head(gene_annotations)
+```
+
+```{r} 
+#gene_annotations is from the biomaRt query and contains the mapping of ensembl_gene_id to hgnc_symbol.
+
+transcript_data_len<- left_join(tx_df, gene_annotations, 
+                                  by = c("ensembl_gene_id" = "ensembl_gene_id")) # Move hgnc_symbol to the third column
+
+head(transcript_data_len)
+```
+
+```{r}
+#filter out rows where hgnc_symbol is NA and ""
+transcript_data_len <- transcript_data_len %>%
+  filter(!is.na(hgnc_symbol) & hgnc_symbol != "")
+head(transcript_data_len)
+```
+
+```{r}
+# concatenate hgnc_symbol + transcript_id 
+transcript_data_len <- transcript_data_len %>%
+  mutate(transcript_id_hgnc_symbol =
+    paste(hgnc_symbol, exon_transcript_id, sep = "_"),
+    exon_transcript_id
+  )%>%
+  relocate(transcript_id_hgnc_symbol, .after = hgnc_symbol) # Move to the end
+head(transcript_data_len)
+```
+
+
+```{r}
+#removing the redundant ENSG from transcript_id_hgnc_symbol
+transcript_data_len <- transcript_data_len %>%
+  mutate(
+    transcript_id_hgnc_symbol = if_else(
+      str_detect(transcript_id_hgnc_symbol, paste0("^", hgnc_symbol, "_ENSG")),
+      str_replace(transcript_id_hgnc_symbol, "_ENSG[0-9]+_", "_"),
+      transcript_id_hgnc_symbol
+    )
+  )
+head(transcript_data_len)
+```
+
+```{r}
+#remove the transcript_id column as we have the transcript_id_hgnc_symbol now and then rename transcript_id_hgnc_symbol to transcript_id for easier merging with the transcript counts dataframe later
+transcript_data_len <- transcript_data_len %>%
+  dplyr::select(-exon_transcript_id) 
+head(transcript_data_len)
+```
+
+```{r}
+transcript_data_len<- transcript_data_len %>%
+  dplyr::rename(exon_transcript_id = transcript_id_hgnc_symbol)
+head(transcript_data_len)
+```
+
+```{r}
+#change from - to _
+transcript_data_len <- transcript_data_len %>%
+  mutate(exon_transcript_id = gsub("_", "-", exon_transcript_id))
+head(transcript_data_len)
+```
+
+
+```{r}
+# Convert exons to GRanges which means we are treating each exon as a genomic interval with a start and end position on a chromosome, and we can perform operations like merging overlapping exons.
+exon_gr <- GRanges(
+  seqnames = transcript_data_len$seqnames,
+  ranges = IRanges(
+    start = transcript_data_len$start,
+    end   = transcript_data_len$end
+  ),
+  strand = transcript_data_len$strand,
+  gene   = transcript_data_len$hgnc_symbol
+)
+head(as.data.frame(exon_gr))
+```
+
+```{r}
+# Split exons by gene. this will create a list where each element corresponds to a gene and contains the GRanges of its exons. This allows us to perform operations like merging overlapping exons on a per-gene basis.
+exons_by_gene <- split(exon_gr, exon_gr$gene)
+exons_by_gene_df=as.data.frame(exons_by_gene)
+head(exons_by_gene_df)
+```
+
+```{r}
+# Merge overlapping exons within each gene. what changed here is that if a gene has multiple exons that overlap in their genomic coordinates, they will be merged into a single continuous region. This gives us the total genomic span of the gene based on its exons, which is important for calculating gene length.
+reduced_exons <- reduce(exons_by_gene)
+reduced_exons_df=as.data.frame(reduced_exons)
+head(reduced_exons_df)
+```
+```{r}
+#check the changes
+length(unique(exons_by_gene$AAAS))
+length(reduced_exons$AAAS)
+```
+
+
+```{r}
+# Calculate exon-union gene length per gene
+gene_length_df <- data.frame(
+  hgnc_symbol = names(reduced_exons),
+  gene_length = sapply(reduced_exons, function(x) sum(width(x)))
+)
+
+head(gene_length_df)
+```
+
+```{r}
+isoform_counts <- transcript_data_len %>%
+  group_by(hgnc_symbol) %>%
+  summarise(
+    n_isoforms = n_distinct(exon_transcript_id),
+    .groups = "drop"
+  )
+
+gene_length_df <- left_join(
+  gene_length_df,
+  isoform_counts,
+  by = "hgnc_symbol"
+)
+
+head(gene_length_df)
+```
+
+```{r}
+
+ggplot(gene_length_df %>% filter(n_isoforms <= 20),
+       aes(x = gene_length, y = n_isoforms)) +
+  geom_point(alpha = 0.4) +
+  geom_smooth(method = "lm", color = "red") +
+  # scale_x_log10() +
+  labs(
+    subtitle = "Gene length vs Isoform count (≤20 isoforms)"
+  ) +
+  theme_classic()+
+  ylab("Number of isoforms") +
+  xlab("Gene Length (bp, exons)")
+
+output_folder <- "gene_vs_transcript_figs"
+ggsave(
+  filename = paste0(output_folder,
+                    "/gene_length_vs_isoform_count.png"),
+  plot = last_plot(),
+  width = 5,
+  height = 3,
+  dpi = 300
+)
+```
+
+```{r}
+gene_expression_df <- data.frame(
+  gene_id = names(gene_avg_norm_counts),
+  avg_expression = gene_avg_norm_counts
+)
+
+head(gene_expression_df)
+```
+
+
+```{r}
+gene_length_expression <- gene_expression_df %>%
+  left_join(
+    gene_length_df,
+    by = c("gene_id" = "hgnc_symbol")
+  )
+
+head(gene_expression_df)
+```
+
+```{r}
+plot_df <- gene_length_expression %>%
+  filter(!is.na(gene_length))
+
+head(plot_df)
+```
+
+```{r}
+write.csv(plot_df, file = "gene_length_expression.csv", row.names = FALSE)
+```
+
+
+```{r}
+ggplot(plot_df,
+       aes(x = gene_length, y = avg_expression)) +
+  geom_point(alpha = 0.4) +
+  geom_smooth(method = "lm", color = "red") +
+   # scale_x_log10() +
+scale_y_log10(labels = scales::label_number()) +
+  labs(
+    x = "Gene Length (bp, exons)",
+    y = "Average Expression Counts",
+    title = "Gene Length vs Gene Expression"
+  ) +
+  theme_classic()
+
+ggsave(
+  filename = paste0(output_folder,
+                    "/gene_length_vs_expression.png"),
+  plot = last_plot(),
+  width = 5,
+  height = 3,
+  dpi = 300
+)
+```
+
+```{r}
+#average the length
+median(gene_length_df$gene_length)
+```
+
+###destiny
+
+
+```{r}
+unique(gene_seurat$predicted.id)
+
+```
+
+```{r}
+cells_to_keep <- rownames(
+  gene_seurat@meta.data %>%
+    filter(predicted.id != "hPGCLC")
+)
+
+gene_seurat_filtered <- subset(gene_seurat, cells = cells_to_keep)
+
+gene_seurat_filtered
+```
+
+```{r}
+table(gene_seurat_filtered$predicted.id)
+
+```
+
+```{r}
+gene_seurat_filtered <- FindVariableFeatures(
+  gene_seurat_filtered,
+  selection.method = "vst",
+  nfeatures = 2000
+)
+
+```
+
+```{r}
+gene_seurat_filtered <- ScaleData(gene_seurat_filtered)
+gene_seurat_filtered <- RunPCA(
+  gene_seurat_filtered,
+  features = VariableFeatures(gene_seurat_filtered), verbose = FALSE)
+
+```
+
+```{r}
+library(destiny)
+
+
+pca_mat <- Embeddings(gene_seurat_filtered, reduction = "pca")[, 1:20]
+dm <- DiffusionMap(pca_mat, n_eigs = 2)
+
+
+root_cell <- rownames(gene_seurat_filtered@meta.data)[
+  gene_seurat_filtered$predicted.id == "EPI-like"
+][1]
+
+
+dpt <- DPT(dm,  root = root_cell)
+
+dm_df <- as.data.frame(dm)[, 1:2]
+colnames(dm_df) <- c("DC1", "DC2")
+dm_df$DPT <- dpt$dpt
+
+gene_seurat_filtered <- AddMetaData(
+  gene_seurat_filtered,
+  metadata = dm_df
+)
+
+
+
+# --- Visualize Diffusion Map colored by cell type ---
+ggplot(gene_seurat_filtered@meta.data, aes(x = DC1, y = DC2, color = predicted.id)) +
+  geom_point(size = 2, alpha = 0.8) +
+  theme_classic() +
+  theme(aspect.ratio = 1, axis.ticks = element_blank(), axis.text = element_blank()) +
+  scale_color_igv() +
+  labs(title = "Diffusion Map by Cell Type")
+
+# --- Visualize Diffusion Map colored by pseudotime ---
+ggplot(gene_seurat_filtered@meta.data, aes(x = DC1, y = DC2, color = DPT)) +
+  geom_point(size = 2) +
+  theme_classic() +
+  theme(aspect.ratio = 1, axis.ticks = element_blank(), axis.text = element_blank()) +
+  scale_color_distiller(palette = "RdYlBu", direction = 1) +
+  labs(title = "Diffusion Map Colored by Pseudotime")
+
+# --- Plot pseudotime progression across cell types ---
+ggplot(gene_seurat_filtered@meta.data, aes(x = DPT, y = predicted.id, color = predicted.id)) +
+  geom_jitter(width = 0.2, height = 0.2, alpha = 0.6) +
+  geom_boxplot(width = 0.7, color = "gray30", fill = NA, outlier.shape = NA) +
+  theme_classic() +
+  scale_color_igv() +
+  labs(title = "Pseudotime Progression across Cell Types",
+       x = "Diffusion Pseudotime (DPT)", y = "Cell Type")
+
+
+```
+
+####for transcript markers only 
+
+```{r}
+markers <- FindAllMarkers(gene_seurat_filtered,
+                          only.pos = TRUE, 
+                          min.pct = 0.2, 
+                          test.use = "wilcox", 
+                          min.cells.group = 5, 
+                          verbose = FALSE)
+```
+
+```{r}
+top_markers <-
+  markers |>
+  group_by(cluster) |>
+  slice_max(n = 50, order_by = avg_log2FC)
+head(top_markers)
+
+```
+
+```{r}
+exprs_mat <- LayerData(gene_seurat_filtered, assay = "RNA", layer = "data")
+exprs_mat <- exprs_mat[top_markers$gene, ]
+exprs_mat <- as.matrix(exprs_mat)
+dim(exprs_mat)
+
+```
+
+```{r}
+#run diffusion map on the marker genes only
+dm_markers <- DiffusionMap(t(exprs_mat), n_eigs = 2, rotate = TRUE, verbose = TRUE)
+dm_markers
+```
+
+```{r}
+#diffusion pseudotime calculation for the marker genes only
+root_cell <- rownames(gene_seurat_filtered@meta.data)[
+  gene_seurat_filtered$predicted.id == "EPI-like"
+][1]
+
+# Get the index of the root cell within the diffusion map
+root_idx <- which(rownames(as.data.frame(dm_markers)) == root_cell)
+
+dpt_markers <- DPT(dm_markers, tips = root_idx)
+```
+
+
+```{r}
+#add the dpt values in the dm_markers dataframe 
+dm_markers_df <- as.data.frame(dm_markers)[, 1:2]
+
+dm_markers_df$DPT <- dpt_markers$dpt
+# 
+# # Add this line to flip DC1:
+ dm_markers_df$DC1 <- dm_markers_df$DC1
+head(dm_markers_df)
+```
+
+
+```{r}
+gene_seurat_filtered <- AddMetaData(
+  gene_seurat_filtered,
+  metadata = dm_markers_df
+)
+
+```
+
+```{r}
+cell_type_levels <- c("Ectoderm", "EPI-like", "Mesoderm-1", "Mesoderm-2", "Endoderm", "hPGCLC", "ExE-like")
+
+custom_colors <- c(
+  "Ectoderm"   = "blue",
+  "EPI-like"   = "darkgrey",
+  "Mesoderm-1" = "tomato",
+  "Mesoderm-2" = "deeppink",
+  "Endoderm"   = "gold",
+  "hPGCLC"     = "purple",
+  "ExE-like"   = "forestgreen"
+)
+
+# Apply to your seurat object once
+gene_seurat_filtered$predicted.id <- factor(
+  gene_seurat_filtered$predicted.id, 
+  levels = cell_type_levels
+)
+```
+
+```{r}
+#for marker genes only
+
+p1= ggplot(gene_seurat_filtered@meta.data, aes(x = DC1, y = DC2, color = predicted.id)) +
+  geom_point(size = .5, alpha = 0.8) +
+  theme_classic() +
+  theme(aspect.ratio = 1) +
+  theme(plot.title = element_text(size = 10, face = "bold"))+
+  scale_color_manual(values = custom_colors,name = NULL) +
+  labs(title = "Diffusion Map by Cell Type") +
+  guides(color = guide_legend(override.aes = list(size = 3)))  # increase legend dots
+p1
+
+output_folder<- "pseudotimeplots"
+dir.create(output_folder, showWarnings = FALSE)
+
+ggsave(
+  filename = file.path(output_folder, "diffusion_map_by_cell_type_markers.png"),
+  plot = p1,
+  width = 3.5,
+  height = 3.5,
+  dpi = 300
+)
+
+# --- Visualize Diffusion Map colored by pseudotime ---
+p2<- ggplot(gene_seurat_filtered@meta.data, aes(x = DC1, y = DC2, color = DPT)) +
+  geom_point(size = .7) +
+  theme_classic() +
+  theme(aspect.ratio = 1, axis.ticks = element_blank(), axis.text = element_blank()) +
+  scale_color_distiller(palette = "RdYlBu", direction = 1) +
+  labs(title = "Diffusion Map Colored by Pseudotime")+
+  theme(plot.title = element_text(size = 11, face = "bold"))
+
+p2
+ggsave(
+  filename = file.path(output_folder, "diffusion_map_colored_by_pseudotime_markers.png"),
+  plot = p2,
+  width = 3,
+  height = 3,
+  dpi = 300
+)
+
+# --- Plot pseudotime progression across cell types ---
+p3<- ggplot(gene_seurat_filtered@meta.data, aes(x = DPT, y = predicted.id, color = predicted.id)) +
+  geom_jitter(width = 0.2, height = 0.2, alpha = 0.6) +
+  geom_boxplot(width = 0.7, color = "gray30", fill = NA, outlier.shape = NA) +
+  theme_classic() +
+  scale_color_manual(values = custom_colors) +
+  labs(title = "Pseudotime Progression across Cell Types",
+       x = "Diffusion Pseudotime (DPT)", y = "Cell Type")
+p3
+
+
+ggsave(
+  filename = file.path(output_folder, "pseudotime_progression_across_cell_types.png"),
+  plot = p3,
+  width = 6,
+  height = 4,
+  dpi = 300
+)
+```
+
+```{r}
+# ===============================
+# ISOFORM SWITCHING ALONG PSEUDOTIME (FIXED)
+# ===============================
+
+library(dplyr)
+library(tidyr)
+library(tibble)
+library(ggplot2)
+
+# ---- 1. DEFINE GENE ----
+gene_of_interest <- "DOK4"
+
+# ---- 2. GET TRANSCRIPTS FOR THAT GENE ----
+tx <- transcript_info %>%
+  filter(gene_name == gene_of_interest) %>%
+  pull(transcript_id)
+
+# keep only transcripts present in matrix
+tx <- tx[tx %in% rownames(transcript_counts)]
+
+# ---- 3. SUBSET SMALL MATRIX (VERY IMPORTANT) ----
+sub_counts <- transcript_counts[tx, , drop = FALSE]
+
+# ---- 4. CONVERT TO LONG FORMAT ----
+df <- as.data.frame(as.matrix(sub_counts)) %>%
+  rownames_to_column("transcript") %>%
+  pivot_longer(-transcript, names_to = "cell", values_to = "counts")
+
+# ---- 5. ADD METADATA ----
+cell_info <- data.frame(
+  cell = colnames(transcript_counts),
+  cell_type = combined_seurat$gene_predicted.id,
+  stringsAsFactors = FALSE
+)
+
+df <- df %>%
+  left_join(cell_info, by = "cell") %>%
+  left_join(transcript_info, by = c("transcript" = "transcript_id"))
+
+# ---- 6. COMPUTE ISOFORM PROPORTION PER CELL ----
+df <- df %>%
+  group_by(cell, gene_name) %>%
+  mutate(prop = counts / sum(counts)) %>%
+  ungroup()
+
+# ---- 7. GET PSEUDOTIME (CORRECT OBJECT) ----
+meta_df <- gene_seurat_filtered@meta.data %>%
+  rownames_to_column("cell")
+
+# join pseudotime
+df <- df %>%
+  left_join(meta_df, by = "cell")
+
+# ---- 8. CHECK (IMPORTANT DEBUG STEP) ----
+if(!"DPT" %in% colnames(df)){
+  stop("DPT not found — check gene_seurat_filtered has pseudotime")
+}
+
+# ---- 9. PLOT ISOFORM SWITCHING ----
+plot <- ggplot(
+  df %>% filter(gene_name == gene_of_interest),
+  aes(x = DPT, y = prop, color = transcript)
+) +
+  geom_smooth(se = FALSE, size = 1) +
+  theme_minimal() +
+  labs(
+    title = paste0("Isoform switching along pseudotime: ", gene_of_interest),
+    x = "Pseudotime (DPT)",
+    y = "Isoform proportion"
+  )
+
+plot
+
+# ---- 10. SAVE ----
+ggsave(
+  filename = paste0("isoform_switching_", gene_of_interest, ".png"),
+  plot = plot,
+  width = 6,
+  height = 4,
+  dpi = 300
+)
+```
+
+```{r}
+scht_obj_det= readRDS("scht_obj_det.rds")
+```
+
+```{r}
+gene_of_interest <- "DLL3"
+
+scht_res <- scht_obj_det$original_results[[gene_of_interest]]
+
+isoforms <- unique(rownames(scht_res))
+
+DefaultAssay(combined_seurat) <- "transcript"
+
+FeaturePlot(
+  combined_seurat,
+  features = isoforms,
+  reduction = "umap_gene",
+  ncol = 2
+)
+
+```
+
+```{r}
+
+gene_of_interest <- "DLL3"
+
+# 1. Get isoforms from ScIsoX
+scht_res <- scht_obj_det$original_results[[gene_of_interest]]
+isoforms  <- rownames(scht_res)
+isoforms  <- isoforms[!is.na(isoforms) & isoforms != ""]
+
+# 2. Build base UMAP + DPT dataframe
+umap_df <- Embeddings(combined_seurat, "umap_gene") %>%
+  as.data.frame() %>%
+  rownames_to_column("cell")
+
+meta_df <- gene_seurat_filtered@meta.data %>%
+  rownames_to_column("cell") %>%
+  dplyr::select(cell, DPT)
+
+umap_df <- umap_df %>% left_join(meta_df, by = "cell")
+
+# 3. Extract isoform expression
+DefaultAssay(combined_seurat) <- "transcript"
+
+expr_mat <- FetchData(combined_seurat, vars = isoforms) %>%
+  rownames_to_column("cell")
+
+# 4. Filter isoforms to those actually returned by FetchData
+isoforms <- isoforms[isoforms %in% colnames(expr_mat)]
+
+# 5. Merge
+plot_df <- umap_df %>% left_join(expr_mat, by = "cell")
+
+# 6. Plot
+plots <- lapply(isoforms, function(iso) {
+  
+  ggplot(plot_df, aes(x = umapgene_1, y = umapgene_2)) +
+    
+    # Background: all cells colored by pseudotime
+    geom_point(aes(color = DPT), size = 1, alpha = 0.4) +
+    scale_color_distiller(palette = "RdYlBu", direction = 1, name = "DPT") +
+    
+    # Overlay: expressing cells only, separate size/color aesthetic
+    ggnewscale::new_scale_color() +
+    geom_point(
+      data = plot_df %>% filter(.data[[iso]] > 0),
+      aes(color = .data[[iso]]),
+      size = 1.5
+    ) +
+    scale_color_viridis_c(option = "magma", name = "Isoform expr") +
+    
+    labs(title = paste0("DLL3 isoform: ", iso)) +
+    theme_classic() +
+    theme(aspect.ratio = 1)
+})
+
+plots[[1]]
+plots[[2]]
+# plots[[3]]
+```
+```{r}
+gene_of_interest <- "DLL3"
+
+# get isoforms
+scht_res <- scht_obj_det$original_results[[gene_of_interest]]
+isoforms <- rownames(scht_res)
+
+# keep isoforms present in data
+isoforms <- isoforms[isoforms %in% rownames(combined_seurat)]
+
+DefaultAssay(combined_seurat) <- "transcript"
+
+# extract expression
+expr_mat <- FetchData(combined_seurat, vars = isoforms)
+
+# get UMAP
+umap_df <- as.data.frame(Embeddings(combined_seurat, "umap_gene"))
+umap_df$cell <- rownames(umap_df)
+
+# combine
+plot_df <- cbind(umap_df, expr_mat)
+
+# convert to long format
+library(tidyr)
+plot_long <- plot_df %>%
+  pivot_longer(cols = all_of(isoforms),
+               names_to = "isoform",
+               values_to = "expr") %>%
+  filter(expr > 0)   # only expressed cells
+
+# plot
+library(ggplot2)
+
+ggplot(plot_long, aes(x = umapgene_1, y = umapgene_2)) +
+  geom_point(aes(color = isoform, size = expr), alpha = 0.7) +
+  scale_size(range = c(0.5, 2)) +
+  theme_classic() +
+  labs(
+    title = "Isoform-specific expression of DLL3 across cells",
+    subtitle = "Each color = different isoform",
+    color = "Isoform",
+    size = "Expression"
+  )
+```
+
+
+---
+
+
+### Compare markers
+
+```{r}
+## Gene-level markers
+DefaultAssay(combined_seurat) <- "gene"
+# Set identity to your cell type labels
+Idents(combined_seurat) <- combined_seurat$gene_predicted.id
+gene_markers <- FindAllMarkers(combined_seurat, 
+                               only.pos = FALSE, 
+                               min.pct = 0.01, 
+                               logfc.threshold = 0.1, 
+                               verbose = FALSE)
+head(gene_markers)
+```
+
+```{r}
+# Transcript-level markers
+DefaultAssay(combined_seurat) <- "transcript"
+# Set identity to your cell type labels
+Idents(combined_seurat) <- combined_seurat$transcript_predicted.id
+tx_markers <- FindAllMarkers(combined_seurat, 
+                               only.pos = FALSE, 
+                               min.pct = 0.01, 
+                               logfc.threshold = 0.1, 
+                               verbose = FALSE)
+head(tx_markers)
+```
+
+
+```{r}
+#save markers
+# saveRDS(gene_markers, file = "gene_markers.rds")
+# saveRDS(tx_markers, file = "tx_markers.rds")
+
+```
+
+
+```{r}
+gene_markers <- readRDS("gene_markers.rds")
+head(gene_markers)
+```
+
+```{r}
+tx_markers <- readRDS("tx_markers.rds")
+head(tx_markers)
+```
+
+```{r}
+# Compare genes detected
+gene_set <- unique(gene_markers$gene)
+
+tx_gene_set <- transcript_info %>%
+  filter(transcript_id %in% tx_markers$gene) %>%
+  pull(gene_name) %>%
+  unique()
+
+length(setdiff(tx_gene_set, gene_set))   # only transcript-level
+length(setdiff(gene_set, tx_gene_set))   # only gene-level
+```
+
+```{r}
+overlap <- intersect(gene_set, tx_gene_set)
+
+length(overlap)
+length(setdiff(gene_set, tx_gene_set))     # gene-only
+length(setdiff(tx_gene_set, gene_set))     # transcript-only
+
+```
+
+```{r}
+# install.packages("ggvenn")
+library(ggvenn)
+
+ggvenn(
+  list(
+    Gene = gene_set,
+    Transcript = tx_gene_set
+  ),
+  fill_color = c("#E76F51", "#2A9D8F")
+)+
+  ggtitle("Overlap of Gene- and Transcript-Level Marker Genes") +
+  theme(
+    plot.title = element_text(hjust = 0.5, size = 14, face = "bold")
+  )
+```
+
+```{r}
+tx_only <- setdiff(tx_gene_set, gene_set)
+length(tx_only)
+```
+
+```{r}
+head(tx_only, 20)
+```
+
+
+
+```{r}
+# BiocManager::install("clusterProfiler")
+# BiocManager::install("org.Hs.eg.db")
+
+library(clusterProfiler)
+library(org.Hs.eg.db)
+
+gene_df <- bitr(
+  tx_only,
+  fromType = "SYMBOL",
+  toType = "ENTREZID",
+  OrgDb = org.Hs.eg.db
+)
+
+ego <- enrichGO(
+  gene          = gene_df$ENTREZID,
+  OrgDb         = org.Hs.eg.db,
+  ont           = "BP",
+  pvalueCutoff  = 0.05,
+  readable      = TRUE
+)
+
+dotplot(ego, showCategory = 15)
+
+# Save plot
+ggsave(
+  filename = "gene_vs_transcript_figs/GO_enrichment_tx_only.png",
+  plot = last_plot(),
+  width = 8,
+  height = 6,
+  dpi = 300
+)
+```
+
+
+
+
+---
+
+
+
+```{r}
+## Gene-level markers
+DefaultAssay(combined_seurat) <- "gene"
+# Set identity to your cell type labels
+Idents(combined_seurat) <- combined_seurat$gene_predicted.id
+gene_markers <- FindAllMarkers(combined_seurat, 
+                               only.pos = FALSE, 
+                               min.pct = 0.05, 
+                               logfc.threshold = 0.1, 
+                               verbose = FALSE)
+head(gene_markers)
+```
+
+```{r}
+# Transcript-level markers
+DefaultAssay(combined_seurat) <- "transcript"
+# Set identity to your cell type labels
+Idents(combined_seurat) <- combined_seurat$transcript_predicted.id
+tx_markers <- FindAllMarkers(combined_seurat, 
+                               only.pos = FALSE, 
+                               min.pct = 0.05, 
+                               logfc.threshold = 0.1, 
+                               verbose = FALSE)
+head(tx_markers)
+```
+
+
+<!-- ```{r} -->
+<!-- #save markers -->
+<!-- saveRDS(gene_markers, file = "gene_markers.rds") -->
+<!-- saveRDS(tx_markers, file = "tx_markers.rds") -->
+
+<!-- ``` -->
+
+
+<!-- ```{r} -->
+<!-- gene_markers <- readRDS("gene_markers.rds") -->
+<!-- gene_markers -->
+<!-- ``` -->
+
+<!-- ```{r} -->
+<!-- tx_markers <- readRDS("tx_markers.rds") -->
+<!-- tx_markers -->
+<!-- ``` -->
+
+```{r}
+# Compare genes detected
+gene_set <- unique(gene_markers$gene)
+
+tx_gene_set <- transcript_info %>%
+  filter(transcript_id %in% tx_markers$gene) %>%
+  pull(gene_name) %>%
+  unique()
+
+length(setdiff(tx_gene_set, gene_set))   # only transcript-level
+length(setdiff(gene_set, tx_gene_set))   # only gene-level
+```
+
+```{r}
+overlap <- intersect(gene_set, tx_gene_set)
+
+length(overlap)
+length(setdiff(gene_set, tx_gene_set))     # gene-only
+length(setdiff(tx_gene_set, gene_set))     # transcript-only
+
+```
+
+```{r}
+# install.packages("ggvenn")
+library(ggvenn)
+
+ggvenn(
+  list(
+    Gene = gene_set,
+    Transcript = tx_gene_set
+  ),
+  fill_color = c("#E76F51", "#2A9D8F")
+)+
+  ggtitle("Overlap of Gene- and Transcript-Level Marker Genes") +
+  theme(
+    plot.title = element_text(hjust = 0.5, size = 14, face = "bold")
+  )
+```
+
+```{r}
+tx_only <- setdiff(tx_gene_set, gene_set)
+length(tx_only)
+```
+
+```{r}
+head(tx_only, 20)
+```
+
+
+
+```{r}
+# BiocManager::install("clusterProfiler")
+# BiocManager::install("org.Hs.eg.db")
+
+library(clusterProfiler)
+library(org.Hs.eg.db)
+
+gene_df <- bitr(
+  tx_only,
+  fromType = "SYMBOL",
+  toType = "ENTREZID",
+  OrgDb = org.Hs.eg.db
+)
+
+ego <- enrichGO(
+  gene          = gene_df$ENTREZID,
+  OrgDb         = org.Hs.eg.db,
+  ont           = "BP",
+  pvalueCutoff  = 0.05,
+  readable      = TRUE
+)
+
+dotplot(ego, showCategory = 15)
+
+# Save plot
+ggsave(
+  filename = "gene_vs_transcript_figs/GO_enrichment_tx_only.png",
+  plot = last_plot(),
+  width = 8,
+  height = 6,
+  dpi = 300
+)
+```

@@ -1,0 +1,695 @@
+---
+title: "intergration"
+output: html_document
+date: "2024-12-01"
+---
+
+```{r setup, include=FALSE}
+# Repo setup: all input/output files live in ../data (see data/README.md).
+# Scripts read and write files by bare filename, so we point the working
+# directory there. analysis_dir keeps a handle on this folder for helper scripts.
+analysis_dir <- normalizePath(".")
+knitr::opts_knit$set(root.dir = normalizePath("../data"))
+```
+
+```{r}
+library(Seurat)      # Load Seurat for single-cell RNA-seq data analysis
+library(dplyr)       # Load dplyr for data manipulation
+library(tidyr)       # Load tidyr for data tidying
+library(ggplot2)     # Load ggplot2 for visualization
+library(patchwork)
+library(ggsci) # Load patchwork to combine ggplot2 plots
+
+# Install if not already
+# devtools::install_github("satijalab/seurat-wrappers")
+
+# library(SeuratWrappers)
+```
+
+```{r}
+gene_argen <- readRDS(file = "gene_argen.rds")
+head(gene_argen)
+
+```
+
+
+```{r}
+combined_ref_data <- readRDS(file = "combined_ref.rds")
+head(combined_ref_data)
+```
+
+
+```{r}
+gene_argen
+```
+
+```{r}
+combined_ref_data
+```
+```{r}
+#check label or ident
+unique(combined_ref_data$ident)
+```
+
+
+
+####
+
+**combined gene and ref**
+
+
+```{r}
+
+#The add.cell.ids parameter adds prefixes ("gene" and "combined") to cell names, distinguishing their dataset origins.
+combined_gene_ref_data <- merge(combined_ref_data, y = gene_argen, add.cell.ids = c("combined", "gene"))
+combined_gene_ref_data
+
+```
+
+```{r}
+combined_gene_ref_data@meta.data
+
+```
+
+
+```{r}
+unique(combined_gene_ref_data$orig.ident)
+```
+
+```{r}
+
+vln_plot <- VlnPlot(
+  combined_gene_ref_data,
+  features = c("nFeature_RNA", "nCount_RNA", "percent.mt"),
+  ncol = 3,
+  group.by = "orig.ident",
+    pt.size = 0,   #THIS removes jitter
+  cols = c("gene_argen"="forestgreen","ref_gastruloid1" = "salmon", "ref_gastruloid2" = "purple")
+) +
+  theme(aspect.ratio = 1) +
+  plot_annotation(
+    title = "Combined Gene-Level and Reference ref_gastruloid Datasets Violin Plot",
+    theme = theme(
+      plot.title = element_text(size = 16, face = "bold", hjust = 0.5)
+    )
+  )
+
+vln_plot
+
+output_folder <- "int_gene_ref_plot"
+
+ggsave(
+  filename=file.path(output_folder, "violin_plot_combined_argen_ref.png"), 
+  plot = vln_plot,
+  width = 8,
+  height = 4
+)
+```
+
+```{r}
+combined_gene_ref_data <- NormalizeData(combined_gene_ref_data, verbose=FALSE)
+```
+
+```{r}
+combined_gene_ref_data <- FindVariableFeatures(combined_gene_ref_data, selection.method = "vst", nfeatures = 2000, verbose=FALSE)
+```
+
+
+```{r}
+combined_gene_ref_data <- ScaleData(combined_gene_ref_data, verbose=FALSE)
+```
+
+```{r}
+combined_gene_ref_data <- RunPCA(combined_gene_ref_data, verbose=FALSE)
+```
+
+```{r}
+elbow_plot <- ElbowPlot(combined_gene_ref_data, ndims=50)+ggtitle("Elbow Plot for Combined Gene_ref_gastruloid")
+elbow_plot
+
+ggsave(
+  filename=file.path(output_folder, "ElbowPlot_combined_gene_ref_data.png"), plot = elbow_plot, width = 4, height = 2)
+```
+
+```{r}
+combined_gene_ref_data <- RunUMAP(combined_gene_ref_data, dims = 1:20, verbose=FALSE)
+```
+
+
+```{r}
+combined_gene_ref_data <- FindNeighbors(combined_gene_ref_data, dims = 1:20)
+combined_gene_ref_data <- FindClusters(combined_gene_ref_data, resolution = c(0.1,0.2, 0.3, 0.5, 0.7,0.8, 1), verbose=FALSE)
+combined_gene_ref_data@meta.data
+```
+
+
+```{r}
+
+# Define custom colors for each sample group
+custom_colors_ident <- c(
+  "gene_argen" = "forestgreen",
+  "ref_gastruloid1" = "salmon",
+  "ref_gastruloid2" = "purple"
+)
+
+# Plot UMAP with custom group colors
+umap <- DimPlot(
+  combined_gene_ref_data,
+  reduction = "umap",
+  group.by = "orig.ident"
+) +
+  theme(aspect.ratio = 1) +
+  ggtitle("          Merged Gene-Level and Reference UMAP") +
+  scale_color_manual(values = custom_colors_ident)
+
+# Display the plot
+umap
+
+# Save the plot
+ggsave(
+  filename = file.path(output_folder, 
+                       "combined_gene_ref_data_umap_group.png"),
+  plot = umap,
+  width = 5,
+  height = 4
+)
+
+```
+
+```{r}
+custom_colors <- c(
+  "Ectoderm" = "blue",      # dark blue
+  "Endoderm" = "gold",      # Yellow
+  "EPI-like" = "darkgrey",       # Light gray
+  "ExE-like" = "forestgreen",      # Green
+  "hPGCLC" = "purple",        # Purple
+  "Mesoderm-1" = "tomato",    # Red-orange
+  "Mesoderm-2" = "deeppink"     # Pink/magenta
+)
+
+
+umap <- DimPlot(
+  combined_gene_ref_data,
+  reduction = "umap",
+  split.by = "orig.ident"
+) +
+  scale_color_manual(values = custom_colors) +
+  theme(aspect.ratio = 1) +
+  ggtitle("Combined Argen ref_gastruloid UMAP")
+umap
+```
+
+
+
+```{r}
+# Define the marker genes of interest
+marker_genes <- c("SOX2", "NODAL", "GDF3", "DLL3", "LHX1","FOXA2","NANOS3", "KRT7", "WNT6")
+
+for (gene in marker_genes) {
+  if (gene %in% rownames(combined_gene_ref_data)) {
+    # Generate the plot
+    plot <- FeaturePlot(combined_gene_ref_data, features = gene, cols = c("lightgrey", "blue")) + 
+            ggtitle(paste("Expression of", gene, "on UMAP")) + 
+            theme(aspect.ratio = 1)
+    
+    # Print the plot in R console (optional)
+    print(plot)
+output_folder_feature <- "feature_plots_int_gene_ref"
+# Save the feature plot
+    ggsave(
+      filename = file.path(output_folder, paste0(gene, "_FeaturePlot.png")),
+      plot = plot,
+      width = 6,
+      height = 6,
+      dpi = 300
+    )
+  }
+}
+
+```
+
+
+####
+
+**integration of all**
+
+```{r}
+# Identify a set of features that are repeatedly variabvle across both datasets.
+# These features will be used to find "anchors" during integration.
+features <- SelectIntegrationFeatures(object.list = list(gene_argen, combined_ref_data))
+head(features)
+```
+
+
+```{r}
+# Find "anchors", which are pairs of cells (one from each dataset) in similar biological states.
+# These anchors will be used for integrating the datasets.
+anchors <- FindIntegrationAnchors(object.list = list(gene_argen, combined_ref_data), anchor.features = features)
+anchors
+```
+
+```{r}
+# Use the identified anchors to integrate the two datasets.
+# The integration step aligns the datasets and creates a new "integrated" assay that corrects for batch effects.
+integrated_gene_ref_data <- IntegrateData(anchorset = anchors)
+integrated_gene_ref_data
+```
+
+```{r}
+# Set the "integrated" assay as the default assay for downstream analysis.
+# This ensures that operations like scaling, PCA, and clustering use the integrated data instead of the raw data.
+DefaultAssay(integrated_gene_ref_data) <- "integrated"
+```
+
+```{r}
+# Scale the data by standardizing gene expression values.
+# This step removes unwanted variation and prepares the data for PCA.
+integrated_gene_ref_data <- ScaleData(integrated_gene_ref_data)
+
+```
+
+```{r}
+integrated_gene_ref_data <- RunPCA(integrated_gene_ref_data, verbose=FALSE)
+```
+
+
+```{r}
+# Generate an "elbow plot" to visualize the variance explained by each principal component (PC).
+
+elbow_plot <- ElbowPlot(integrated_gene_ref_data, ndims=50)+ggtitle("Elbow Plot for Integrated Generef_gastruloid")
+elbow_plot
+ggsave(
+  filename=file.path(output_folder, "ElbowPlot_integrated_gene_ref_data.png"), plot = elbow_plot, width = 6, height = 4)
+
+```
+
+
+```{r}
+integrated_gene_ref_data<-RunUMAP(integrated_gene_ref_data, dims = 1:20, verbose=FALSE)
+```
+
+```{r}
+# Identify neighboring cells based on their PCA embeddings.
+integrated_gene_ref_data <- FindNeighbors(integrated_gene_ref_data, dims = 1:20)
+
+# Perform clustering using the Louvain algorithm.
+
+integrated_gene_ref_data <- FindClusters(integrated_gene_ref_data, resolution = c(0.1, 0.2, 0.3, 0.5, 0.7, 0.8, 1), verbose= FALSE)
+integrated_gene_ref_data
+```
+
+```{r}
+Idents(integrated_gene_ref_data) <- "integrated_snn_res.0.5"
+head(Idents(integrated_gene_ref_data))
+```
+
+```{r}
+head(integrated_gene_ref_data)
+```
+
+
+```{r}
+
+# Generate UMAP plot
+umap <- DimPlot(
+  integrated_gene_ref_data,
+  reduction = "umap",
+  group.by = "orig.ident"
+) +
+  theme(aspect.ratio = 1) +
+  ggtitle("Integrated Gene-level and Reference UMAP (Anchor Based)") +
+  scale_color_manual(values = custom_colors_ident)
+
+# Display the plot
+umap
+
+# Save the plot
+ggsave(
+  filename = file.path(output_folder, "Integrated_gene_ref_umap.png"),
+  plot = umap,
+  width = 8,
+  height = 4
+)
+
+```
+
+```{r}
+integrated_gene_ref_data
+```
+
+```{r}
+integrated_gene_ref_data@meta.data
+```
+
+```{r}
+table(combined_ref_data$ident, useNA = "always")
+```
+```{r}
+table(gene_argen$ident, useNA = "always")
+```
+
+```{r}
+table(integrated_gene_ref_data$ident, useNA = "always")
+
+```
+
+```{r}
+# Replace NA values in the ident column with "Unknown"
+integrated_gene_ref_data$ident <- ifelse(
+  is.na(as.character(Idents(integrated_gene_ref_data))),
+  "Unknown",
+  as.character(Idents(integrated_gene_ref_data))
+)
+
+# Convert to factor with specified levels
+integrated_gene_ref_data$ident <- factor(integrated_gene_ref_data$ident, levels = c(
+  "Ectoderm", "EPI-like", "Mesoderm-1", "Mesoderm-2", "Endoderm", "hPGCLC", "ExE-like", "Unknown"
+))
+
+```
+
+
+```{r}
+# Set the active identity
+Idents(integrated_gene_ref_data) <- "ident"
+
+# Create UMAP plot - use metadata column instead of orig.ident slot
+umap <- DimPlot(integrated_gene_ref_data, reduction = "umap", group.by = "orig.ident", label = TRUE) +
+  theme(aspect.ratio = 1) +
+  scale_color_igv()
+
+ggsave(
+  filename = file.path(output_folder, "Integrated_gene_ref_umap_split.png"), 
+  plot = umap, 
+  width = 10, 
+  height = 6
+)
+```
+
+
+
+####
+
+
+**transfer from  integrated ref to integrated gene ref**
+#this is the actual transfer
+
+```{r}
+DefaultAssay(integrated_gene_ref_data)<- "integrated"
+
+```
+
+```{r}
+integrated_ref_data= readRDS(file = "integrated_ref_data.rds")
+```
+
+```{r}
+# when using MapQuery or transferring annotations, the ref_gastruloid dataset already has a UMAP or PCA model computed. The query dataset should use the same dimensionality (dims) as the ref_gastruloid to maintain consistency.
+
+# Find transfer anchors between the ref_gastruloid and query datasets
+transfer_anchors <- FindTransferAnchors(
+ reference = integrated_ref_data, 
+  query = integrated_gene_ref_data, 
+  dims = 1:20, 
+ reference.reduction = "pca"
+)
+transfer_anchors
+```
+
+
+```{r}
+# Transfer the annotated_clusters from the ref_gastruloid to the query
+
+#predicted.id: predicted cell type or cluster annotation for each cell in the query dataset.
+#prediction.score.max: maximum prediction score confidence
+
+predictions <- TransferData(
+  anchorset = transfer_anchors, 
+  refdata = integrated_ref_data$ident, 
+  dims = 1:20
+)
+predictions
+```
+
+```{r}
+head(integrated_gene_ref_data)
+```
+
+
+```{r}
+# Add the transferred annotations to the query metadata
+integrated_gene_ref_data <- AddMetaData(integrated_gene_ref_data, metadata = predictions)
+
+head(integrated_gene_ref_data )
+head(integrated_gene_ref_data$predicted.id)
+
+```
+
+```{r}
+# Evaluate the accuracy of predictions
+integrated_gene_ref_data$prediction.match <- integrated_gene_ref_data$predicted.id == integrated_gene_ref_data$ident
+prediction_summary <- table(integrated_gene_ref_data$prediction.match)
+print(prediction_summary)
+```
+
+
+```{r}
+
+integrated_gene_ref_data <- RunUMAP(
+  integrated_gene_ref_data,
+  dims = 1:20,
+  return.model = TRUE
+)
+```
+
+```{r}
+# Plot UMAP with mapped query cells
+dimplot_1<- DimPlot(integrated_ref_data, reduction = "umap", group.by = "ident", label=TRUE) +
+  ggtitle("Integrated ref_gastruloid annotations") +theme(aspect.ratio = 1) +  scale_color_igv() 
+dimplot_1
+
+ggsave(
+  filename=file.path(output_folder, "integrated_ref_data.png"),
+  plot = dimplot_1,
+  width = 10,
+  height = 6
+)
+
+```
+
+```{r}
+integrated_gene_ref_data$predicted.id <- factor(integrated_gene_ref_data$predicted.id, levels = c(
+  "Ectoderm", "EPI-like", "Mesoderm-1", "Mesoderm-2", "Endoderm", "hPGCLC", "ExE-like"
+))
+Idents(integrated_gene_ref_data) <- "predicted.id"
+
+```
+
+```{r}
+integrated_gene_ref_data$orig.ident <- factor(
+  integrated_gene_ref_data$orig.ident,
+  levels = c("ref_gastruloid1", "ref_gastruloid2", "gene_argen")
+)
+```
+
+```{r}
+
+dimplot_2<-DimPlot(integrated_gene_ref_data, group.by = "predicted.id", split.by="orig.ident", label=FALSE) + theme(aspect.ratio = 1)+
+  ggtitle("Reference projected Query labels") +  scale_color_manual(values = custom_colors)
+dimplot_2
+
+output_folder = "int_gene_ref_plot"
+ggsave(
+  filename=file.path(output_folder, "int_gene_transferred_int_gene_ref.png"),
+  plot = dimplot_2,
+  width = 8.5,
+  height = 3.5,
+  dpi = 300
+)
+```
+
+```{r}
+integrated_gene_ref_data@meta.data
+```
+
+
+```{r}
+# Define the function to calculate percentages for plotting
+generate_percent_data <- function(data, group_col) {
+  # Calculate percentages by grouping the data
+  data_summary <- data %>%
+    group_by(orig.ident, !!sym(group_col)) %>%
+    summarise(count = n()) %>%
+    mutate(percentage = (count / sum(count)) * 100) %>%
+    ungroup()
+  
+  return(data_summary)
+}
+
+```
+
+
+```{r}
+# Define custom colors for the cell types
+custom_colors <- c(
+  "Ectoderm"   = "blue",     #  blue
+  "Endoderm"   = "gold",        # bright yellow
+  "EPI-like"   = "darkgrey",    # neutral gray
+  "ExE-like"   = "forestgreen", # rich green
+  "hPGCLC"     = "purple",      # standard purple
+  "Mesoderm-1" = "tomato",      # red-orange
+  "Mesoderm-2" = "deeppink"     # pink/magenta
+)
+
+# Define the function for the stacked bar plot with custom colors
+stacked_bar_plot <- function(data, x_col, y_col, fill_col, title) {
+  ggplot(data, aes_string(x = x_col, y = y_col, fill = fill_col)) +
+    geom_bar(stat = "identity", alpha = 0.9) +
+    geom_text(aes(label = paste0(round(as.numeric(get(y_col)), 2), "%")), 
+              position = position_stack(vjust = 0.5), color = "black", size = 3) +
+    labs(title = title, x = "Sample", y = "Percentage", fill = "Cell Types") +
+    theme_minimal() +
+    scale_fill_manual(values = custom_colors) +
+    theme(plot.title = element_text(hjust = 0.5, face = "bold")) 
+}
+
+
+```
+
+```{r}
+data_for_plot <- generate_percent_data(integrated_gene_ref_data@meta.data, "predicted.id")
+
+barplot <- stacked_bar_plot(
+  data_for_plot, 
+  x_col = "orig.ident", 
+  y_col = "percentage", 
+  fill_col = "predicted.id", 
+  title = "Percentage Distribution of Cell Types in Integrated Gene ref_gastruloid"
+)
+
+barplot
+
+ggsave(
+  filename = file.path(output_folder, "Percent_cell_int_gene_ref.png"),
+  plot = barplot,
+  width = 10,
+  height = 6
+)
+
+```
+
+```{r}
+table=table(integrated_gene_ref_data$predicted.id, integrated_gene_ref_data$ident, useNA="ifany")
+table
+
+```
+```{r}
+colSums(table)
+```
+
+```{r}
+saveRDS(integrated_gene_ref_data, file = "integrated_gene_ref_predicted.rds")
+```
+
+
+
+
+
+
+
+
+
+
+
+------
+
+
+
+
+<!-- **Harmony based integration** -->
+
+
+<!-- ```{r} -->
+
+<!-- integrated_gene_ref_data <- IntegrateLayers( -->
+<!--   object = combined_gene_ref_data, method = HarmonyIntegration, -->
+<!--   orig.reduction = "pca", new.reduction = "harmony", -->
+<!--   verbose = FALSE -->
+<!-- ) -->
+<!-- integrated_gene_ref_data -->
+<!-- ``` -->
+
+
+<!-- ```{r} -->
+<!-- integrated_gene_ref_data <- FindNeighbors(integrated_gene_ref_data, reduction = "harmony", dims = 1:20) -->
+<!-- integrated_gene_ref_data <- FindClusters(integrated_gene_ref_data, resolution = 0.5, verbose=FALSE) -->
+
+<!-- integrated_gene_ref_data <- RunUMAP(integrated_gene_ref_data, reduction = "harmony", reduction.name = "umap.harmony", dims = 1:20, verbose=FALSE) -->
+<!-- ``` -->
+<!-- ```{r} -->
+
+<!-- # UMAP visualization -->
+
+<!-- DimPlot(integrated_gene_ref_data, reduction = "umap.harmony", group.by = "annotation") + -->
+<!--   theme(aspect.ratio = 1) +  scale_color_igv() -->
+
+<!-- DimPlot(integrated_gene_ref_data, reduction = "umap.harmony", split.by = "orig.ident") + -->
+<!--   theme(aspect.ratio = 1) +  scale_color_igv() -->
+
+<!-- ``` -->
+
+<!-- ```{r} -->
+
+<!-- dimplot=DimPlot(integrated_gene_ref_data, reduction = "umap.harmony", label = TRUE, group.by = "annotation") + ggtitle("Integratedref_gastruloid Data UMAP with Harmony") + -->
+<!--   theme(aspect.ratio = 1) +  scale_color_igv()  -->
+<!-- dimplot -->
+
+<!-- ggsave( -->
+<!--   filename = paste0(output_folder,"/integrated_ref_data_harmony_umap.png"), -->
+<!--   plot = dimplot, -->
+<!--   width = 10, -->
+<!--   height = 6 -->
+<!-- ) -->
+<!-- ``` -->
+
+<!-- ---- -->
+
+
+<!-- ```{r} -->
+<!-- DefaultAssay(integrated_gene_ref_data) <- "RNA" -->
+<!-- ``` -->
+
+
+
+<!-- ```{r} -->
+<!-- # Define the marker genes of interest -->
+<!-- marker_genes <- c("SOX2", "NODAL", "GDF3", "DLL3", "LHX1","NANOS3", "WNT6", "SOX17","NANOG","PRDMI","HAND1", "GATA3", "ISL1", "KRT7") -->
+
+<!-- # Define the output folder -->
+<!-- feature_output_folder <- "feature_plots_int_gene_ref" -->
+
+
+<!-- for (gene in marker_genes) { -->
+<!--   if (gene %in% rownames(integrated_gene_ref_data)) { -->
+<!--     # Generate the plot -->
+<!--     plot <- FeaturePlot(integrated_gene_ref_data, features = gene, cols = c("lightgrey", "blue"), split.by = "orig.ident") +  -->
+<!--       plot_annotation(title = paste("Expression of", gene, " on UMAP")) & -->
+<!--       theme(plot.title = element_text(size = 15, face = "bold", hjust = 0.5), -->
+<!--         aspect.ratio = 1 -->
+<!--       ) -->
+
+<!--     # Print the plot -->
+<!--     print(plot) -->
+
+<!--     # Save the plot with a white background -->
+<!--     ggsave(filename = file.path(feature_output_folder, paste0("IntGeneArgen_", gene, "_UMAP.png")),  -->
+<!--            plot = plot, width = 6, height =8, dpi = 300) -->
+<!--   } else { -->
+<!--     message("Gene ", gene, " not found in dataset.") -->
+
+<!-- } -->
+
+<!-- } -->
+<!-- ``` -->
+
+

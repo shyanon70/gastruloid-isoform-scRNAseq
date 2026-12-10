@@ -1,0 +1,1163 @@
+---
+title: "10x_ref_gastruloid"
+output: html_document
+date: "2024-11-03"
+---
+
+```{r setup, include=FALSE}
+# Repo setup: all input/output files live in ../data (see data/README.md).
+# Scripts read and write files by bare filename, so we point the working
+# directory there. analysis_dir keeps a handle on this folder for helper scripts.
+analysis_dir <- normalizePath(".")
+knitr::opts_knit$set(root.dir = normalizePath("../data"))
+```
+
+```{r}
+library(Seurat)
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(patchwork) 
+library(ggsci)
+```
+
+```{r}
+# Assuming your working directory is correctly set to where you intended
+ref_gastruloid1_data <- Read10X(data.dir = "gastruloid1")
+ref_gastruloid2_data <- Read10X(data.dir = "gastruloid2")
+```
+
+```{r}
+ref_gastruloid1_data[1:5,1:5]
+```
+
+```{r}
+ref_gastruloid2_data[1:5,1:5]
+```
+
+```{r}
+ref_gastruloid1=CreateSeuratObject(counts = ref_gastruloid1_data, project = "ref_gastruloid1", min.cells = 3, min.features = 200)
+ref_gastruloid1
+```
+
+```{r}
+ref_gastruloid1@meta.data
+```
+
+```{r}
+ref_gastruloid1[["percent.mt"]] = PercentageFeatureSet(ref_gastruloid1, pattern='^MT-')
+head(ref_gastruloid1)
+```
+
+```{r}
+vln_plot <- VlnPlot(ref_gastruloid1,
+  features = c("nFeature_RNA", "nCount_RNA", "percent.mt"),
+  ncol = 3) +
+  theme(aspect.ratio = 1) +
+  ggtitle("ref_gastruloid1 Violin Plot") +
+  theme( plot.title = element_text(size = 16, face = "bold", hjust = 0.5)
+  )
+
+vln_plot
+
+output_folder <- "ref_gastruloid_figs"
+
+# Create the folder if it doesn't exist
+if (!dir.exists(output_folder)) {
+  dir.create(output_folder)
+}
+
+ggsave(
+  filename = paste0(output_folder, "/violin_plot_ref_gastruloid1.png"),
+  plot = vln_plot,
+  width = 10,
+  height = 5
+)
+
+
+```
+
+```{r}
+#Cells with very low nFeature_RNA counts (toward the bottom of the violin) might represent poor-quality cells with low gene detection, while those with extremely high counts could be doublets or multiplets.
+ref_gastruloid1 <- subset(ref_gastruloid1, subset = nFeature_RNA > 200 & nFeature_RNA <7500 & percent.mt < 3)
+
+ref_gastruloid1
+```
+
+
+```{r}
+ref_gastruloid1 <- NormalizeData(ref_gastruloid1 , normalization.method = "LogNormalize", scale.factor = 10000)
+```
+
+```{r, fig.width=10, fig.height=6}
+
+#these genes are typically the most informative for identifying distinct cell populations thus are crucial for distinguishing between different cell types.
+ref_gastruloid1 <- FindVariableFeatures(ref_gastruloid1, selection.method = "vst", nfeatures = 2000)
+
+top10 <- head(x = VariableFeatures(ref_gastruloid1), 10)
+top10
+
+#this function visualizes the expression variability of genes across all cells,
+# helping to identify genes that contribute most to cellular heterogeneity.
+plot1 <- VariableFeaturePlot(ref_gastruloid1)
+
+plot2 <- LabelPoints(plot = plot1, points = top10, repel = TRUE)
+
+CombinePlots(plots = list(plot1, plot2))
+
+```
+
+```{r}
+ref_gastruloid1 <- ScaleData(ref_gastruloid1)
+```
+
+```{r}
+ref_gastruloid1 <- RunPCA(ref_gastruloid1)
+```
+
+```{r}
+elbow_plot <- ElbowPlot(ref_gastruloid1, ndims=50) +ggtitle("Elbow Plot for gastruloid1 Reference Model")
+elbow_plot
+
+output_folder <- "ref_gastruloid_figs"
+
+ggsave(
+  filename = paste0(output_folder,"/ElbowPlot_ref_gastruloid1.png"),
+  plot = elbow_plot,
+  width = 6,
+  height = 4
+)
+```
+
+```{r}
+ref_gastruloid1 <- RunUMAP(ref_gastruloid1, dims = 1:20, verbose = FALSE)
+```
+
+
+```{r}
+ref_gastruloid1<- FindNeighbors(ref_gastruloid1, dims = 1:20)
+ref_gastruloid1 <- FindClusters(ref_gastruloid1, resolution = 0.5, verbose = FALSE)
+ref_gastruloid1
+```
+
+
+```{r}
+umap<-DimPlot(ref_gastruloid1, label = TRUE, pt.size = 1)+ theme(aspect.ratio = 1) + ggtitle("ref_gastruloid1_umap") +  scale_color_igv() 
+umap
+output_folder <- "ref_gastruloid_figs"
+
+ggsave(
+  filename = paste0(output_folder,"/ref_gastruloid1_umap.png"),
+  plot = umap,
+  width = 8,
+  height = 8
+)
+```
+
+```{r}
+genes_of_interest <- c("SOX2", "NES", "ID3", "VIM","NANOG", "POU5F1", "DPPA4", "GDF3", "NODAL","TDGF1","T","MIXL1", "EOMES", "KDR", "DLL3", "LHX1","APLN", "TBX6", "MESP1", "HAS2", "PDGFRA","SOX17", "PRDM1", "FOXA2", "GATA6","NANOS3", "TFAP2C", "CXCR4","CDX2", "GATA3", "KRT7", "GATA2", "TBX3","TFAP2A","HAND1", "WNT6")
+
+
+# Define the output folder
+output_folder <- "feature_plots_ref_gastruloid1"
+
+# Create the folder if it doesn't exist
+if (!dir.exists(output_folder)) {
+  dir.create(output_folder)
+}
+
+# Loop through genes of interest and save plots in the folder
+for (gene in genes_of_interest) {
+  if (gene %in% rownames(ref_gastruloid1)) {
+    # Generate the plot
+    plot <- FeaturePlot(ref_gastruloid1, features = gene, cols = c("lightgrey", "blue")) + 
+            ggtitle(paste("ref_gastruloid1 Expression of", gene, "on UMAP")) + 
+            theme(aspect.ratio = 1)
+    
+    print(plot)
+    
+    # Save the plot in the specified folder
+    ggsave(filename = paste0(output_folder, "/ref_gastruloid1_", gene, "_UMAP.png"), 
+         plot = plot, 
+         width = 8, 
+           height = 10)
+  } else {
+   message("Gene ", gene, " not found in dataset.")
+  }
+}
+
+```
+
+
+```{r}
+# Map clusters to cell types
+cluster_idents <- c(
+  "3" = "Ectoderm",
+  "0" = "EPI-like",
+  "1" = "Mesoderm-1",
+  "2" = "Mesoderm-2",
+  "6" = "Endoderm",
+  "4" = "hPGCLC",
+  "5" = "ExE-like"
+
+)
+
+# Apply the idents to the Seurat object
+ref_gastruloid1 <- RenameIdents(ref_gastruloid1, cluster_idents)
+
+```
+
+```{r}
+ref_gastruloid1$ident<-Idents(ref_gastruloid1)
+```
+
+```{r}
+ref_gastruloid1@meta.data
+```
+
+```{r}
+ref_gastruloid1$ident <- factor(ref_gastruloid1$ident, levels = c(
+  "Ectoderm", "EPI-like", "Mesoderm-1", "Mesoderm-2", "Endoderm", "hPGCLC", "ExE-like"
+))
+Idents(ref_gastruloid1) <- "ident"
+
+custom_colors <- c(
+  "Ectoderm" = "blue",      # Sky blue
+  "Endoderm" = "gold",      # Yellow
+  "EPI-like" = "darkgrey",       # Light gray
+  "ExE-like" = "forestgreen",      # Green
+  "hPGCLC" = "purple",        # Purple
+  "Mesoderm-1" = "tomato",    # Red-orange
+  "Mesoderm-2" = "deeppink"     # Pink/magenta
+)
+
+# UMAP with annotated clusters
+umap<-DimPlot(ref_gastruloid1, reduction = "umap", label = TRUE, label.size = 4, group.by = "ident") +
+  ggtitle("Annotated Clusters gastruloid1 Reference") +
+  theme(aspect.ratio = 1) +  scale_color_manual(values = custom_colors)
+umap
+
+output_folder <- "ref_gastruloid_figs"
+
+ggsave(
+  filename = paste0(output_folder,"/UMAP_Annotated_Clusters_ref_gastruloid1.png"),
+  plot = umap,
+  width = 6,
+  height = 6
+)
+
+
+```
+
+```{r}
+#hPGCLC (human Primordial Germ Cell-Like Cells)
+#ExE-like (Extraembryonic-like)
+
+features_organized <- list(
+  Ectoderm = c("SOX2", "NES", "VIM","ID3"),
+  Epiblast = c("NANOG", "POU5F1", "DPPA4", "NODAL", "GDF3", "TDGF1"),
+  Mesoderm = c("T", "MIXL1", "EOMES", "KDR","DLL3", "LHX1", "APLNR", "TBX6", "MESP1", "HAS2", "PDGFRA"),
+  Endoderm = c("SOX17", "PRDM1", "FOXA2", "GATA6"),
+  PGC = c("NANOS3", "TFAP2C","CXCR4" ),
+  TE = c("CDX2" ,"GATA3", "KRT7", "GATA2", "TBX3"),
+  Amnion = c("TFAP2A", "HAND1", "WNT6")
+)
+
+
+dot_plot <- DotPlot(ref_gastruloid1, features = features_organized) +
+  scale_color_gradient(low = "blue", high = "red") + # Fixes color gradient scale conflict
+  ggtitle("ref_gastruloid1 DotPlot of gene expression") +
+  RotatedAxis()
+dot_plot
+
+output_folder <- "ref_gastruloid_figs"
+
+ggsave(
+  filename = paste0(output_folder,"/ref_gastruloid1_dotplot.png"),
+  plot = dot_plot,
+  width = 14,
+  height = 8
+)
+```
+
+```{r}
+features_organized <- list(
+  Ectoderm = "SOX2",
+  Epiblast = c("NODAL", "GDF3"),
+  Mesoderm = c("DLL3", "LHX1", "TBX6", "MESP1", "PDGFRA"),
+  Endoderm = c("FOXA2"),
+  PGC = c("NANOS3", "TFAP2C","CXCR4" ),
+  TE = c("KRT7", "GATA2"),
+  Amnion =  "WNT6"
+)
+
+
+dot_plot<-DotPlot(ref_gastruloid1, features = features_organized) +
+  scale_color_gradientn(colors = c("blue", "red")) +  
+  ggtitle("ref_gastruloid1 filtered DotPlot of gene expression") +
+  RotatedAxis()
+dot_plot
+output_folder <- "ref_gastruloid_figs"
+
+ggsave(
+  filename = paste0(output_folder,"/ref_gastruloid1_dotplot_filter.png"),
+  plot = dot_plot,
+  width = 12,
+  height = 8
+)
+```
+
+```{r}
+ref_gastruloid1_meta <- as.data.frame(ref_gastruloid1@meta.data)
+summary_stats <- ref_gastruloid1_meta %>%
+    summarise(
+      avg_Feature = mean(nFeature_RNA),
+      avg_Count = mean(nCount_RNA),
+      med_Feature = median(nFeature_RNA),
+      med_Count = median(nCount_RNA)
+    )
+summary_stats
+```
+
+##############################################################################################################
+
+
+```{r}
+ref_gastruloid2=CreateSeuratObject(counts = ref_gastruloid2_data, project = "ref_gastruloid2", min.cells = 3, min.features = 200)
+ref_gastruloid2
+
+```
+
+```{r}
+ref_gastruloid2@meta.data
+
+```
+
+
+```{r}
+ref_gastruloid2[["percent.mt"]] = PercentageFeatureSet(ref_gastruloid2, pattern='^MT-')
+head(ref_gastruloid2)
+```
+
+```{r}
+vln_plot<-VlnPlot(ref_gastruloid2, features = c("nFeature_RNA", "nCount_RNA", "percent.mt"), ncol = 3)+
+  theme(aspect.ratio = 1) + 
+  plot_annotation(title = "ref_gastruloid2 Violin Plot", 
+  theme = theme(plot.title = element_text(size = 16, face = "bold", hjust = 0.5)))
+
+vln_plot
+
+output_folder <- "ref_gastruloid_figs"
+
+ggsave(
+  filename = paste0(output_folder,"/violin_plot_ref_gastruloid2.png"),
+  plot = vln_plot,
+  width = 10,
+  height = 5
+)
+```
+
+```{r}
+ref_gastruloid2 <- subset(ref_gastruloid2, subset = nFeature_RNA > 200 & nFeature_RNA < 6000 & percent.mt < 2.5)
+ref_gastruloid2
+```
+
+```{r}
+ref_gastruloid2 <- NormalizeData(ref_gastruloid2 , normalization.method = "LogNormalize", scale.factor = 10000)
+```
+
+```{r, fig.width=10, fig.height=6}
+
+#these genes are typically the most informative for identifying distinct cell populations thus are crucial for distinguishing between different cell types.
+ref_gastruloid2 <- FindVariableFeatures(ref_gastruloid2, selection.method = "vst", nfeatures = 2000)
+
+top10 <- head(x = VariableFeatures(ref_gastruloid2), 10)
+top10
+
+#this function visualizes the expression variability of genes across all cells,
+# helping to identify genes that contribute most to cellular heterogeneity.
+plot1 <- VariableFeaturePlot(ref_gastruloid2)
+
+plot2 <- LabelPoints(plot = plot1, points = top10, repel = TRUE)
+
+plot1 + plot2
+
+```
+
+```{r}
+ref_gastruloid2 <- ScaleData(ref_gastruloid2)
+```
+
+```{r}
+ref_gastruloid2 <- RunPCA(ref_gastruloid2)
+```
+
+```{r}
+elbow_plot <- ElbowPlot(ref_gastruloid2, ndims=50)+ggtitle("Elbow Plot for gastruloid2 Reference Model")
+elbow_plot
+
+output_folder <- "ref_gastruloid_figs"
+
+ggsave(
+  
+  filename = paste0(output_folder,"/ElbowPlot_ref_gastruloid2.png"),
+  plot = elbow_plot,
+  width = 6,
+  height = 4
+)
+```
+
+```{r}
+ref_gastruloid2 <- RunUMAP(ref_gastruloid2, dims = 1:20, verbose = FALSE)
+```
+
+```{r}
+ref_gastruloid2<- FindNeighbors(ref_gastruloid2, dims = 1:20)
+ref_gastruloid2 <- FindClusters(ref_gastruloid2, resolution = 0.8, verbose = FALSE)
+ref_gastruloid2
+```
+
+```{r}
+ref_gastruloid2@meta.data
+```
+
+```{r}
+umap<-DimPlot(ref_gastruloid2, label = TRUE, pt.size = 1) + ggtitle("ref_gastruloid2_umap")+ theme(aspect.ratio = 1) +  scale_color_igv() 
+umap
+
+output_folder <- "ref_gastruloid_figs"
+
+ggsave(
+  filename = paste0(output_folder,"/ref_gastruloid2_umap.png"),
+  plot = umap,
+  width = 8,
+  height = 8
+)
+```
+
+```{r}
+# Find markers for each cluster
+#cluster_markers <- FindAllMarkers(ref_gastruloid2, only.pos = TRUE, min.pct = 0.25, logfc.threshold = 0.25) 
+
+#cluster_markers <- cluster_markers %>%
+    #filter(avg_log2FC > 1) %>%
+    #arrange(desc(avg_log2FC))
+#cluster_markers
+```
+
+
+```{r}
+ref_gastruloid2_meta <- as.data.frame(ref_gastruloid2@meta.data)
+summary_stats <- ref_gastruloid2_meta %>%
+    summarise(
+      avg_Feature = mean(nFeature_RNA),
+      avg_Count = mean(nCount_RNA),
+      med_Feature = median(nFeature_RNA),
+      med_Count = median(nCount_RNA)
+    )
+summary_stats
+```
+
+
+```{r}
+genes_of_interest <- c("SOX2", "NES", "ID3", "VIM","NANOG", "POU5F1", "DPPA4", "GDF3", "NODAL","TDGF1","T","MIXL1", "EOMES", "KDR", "DLL3", "LHX1","APLN", "TBX6", "MESP1", "HAS2", "PDGFRA","SOX17", "PRDM1", "FOXA2", "GATA6","NANOS3", "TFAP2C", "CXCR4","CDX2", "GATA3", "KRT7", "GATA2", "TBX3","TFAP2A","HAND1", "WNT6")
+
+# Define the output folder
+output_folder <- "feature_plots_ref_gastruloid2"
+
+# Create the folder if it doesn't exist
+if (!dir.exists(output_folder)) {
+  dir.create(output_folder)
+}
+
+# Loop through genes of interest and save plots in the folder
+for (gene in genes_of_interest) {
+  if (gene %in% rownames(ref_gastruloid2)) {
+    # Generate the plot
+    plot <- FeaturePlot(ref_gastruloid2, features = gene, cols = c("lightgrey", "blue")) + 
+            ggtitle(paste("ref_gastruloid2 Expression of", gene, "on UMAP")) + 
+            theme(aspect.ratio = 1)
+
+    print(plot)
+    
+    # Save the plot in the specified folder
+    ggsave(filename = paste0(output_folder, "/ref_gastruloid2_", gene, "_UMAP.png"), 
+          plot = plot, 
+           width = 8, 
+           height = 10)
+  } else {
+   message("Gene ", gene, " not found in dataset.")
+  }
+}
+
+```
+
+
+```{r}
+# Map clusters to cell types
+cluster_idents <- c(
+
+  "6" = "Ectoderm",
+  "4" = "EPI-like",
+  "3" = "Mesoderm-1",
+  "2" = "Mesoderm-2",
+  "5" = "Endoderm",
+  "0" = "hPGCLC",
+  "1" = "ExE-like"
+)
+
+# Apply the idents to the Seurat object
+ref_gastruloid2 <- RenameIdents(ref_gastruloid2, cluster_idents)
+
+```
+
+```{r}
+ref_gastruloid2$ident<-Idents(ref_gastruloid2)
+ref_gastruloid2@meta.data
+```
+
+```{r}
+ref_gastruloid2$ident <- factor(ref_gastruloid2$ident, levels = c(
+  "Ectoderm", "EPI-like", "Mesoderm-1", "Mesoderm-2", "Endoderm", "hPGCLC", "ExE-like"
+))
+Idents(ref_gastruloid2) <- "ident"
+
+# UMAP with annotated clusters
+umap<-DimPlot(ref_gastruloid2, reduction = "umap", label = TRUE, label.size = 4, group.by = "ident") +
+  ggtitle("Annotated Clusters gastruloid2 Reference") +
+  theme(aspect.ratio = 1)+scale_color_manual(values = custom_colors)
+umap
+
+output_folder <- "ref_gastruloid_figs"
+
+ggsave(
+  filename = paste0(output_folder,"/UMAP_Annotated_Clusters_ref_gastruloid2.png"),
+  plot = umap,
+  width = 6,
+  height = 6
+)
+
+#couldn't find ectoderm....
+
+```
+
+```{r}
+features_organized <- list(
+  Ectoderm = c("SOX2", "NES", "VIM","ID3"),
+  Epiblast = c("NANOG", "POU5F1", "DPPA4", "NODAL", "GDF3", "TDGF1"),
+  Mesoderm = c("T", "MIXL1", "EOMES", "KDR","DLL3", "LHX1", "APLNR", "TBX6", "MESP1", "HAS2", "PDGFRA"),
+  Endoderm = c("SOX17", "PRDM1", "FOXA2", "GATA6"),
+  PGC = c("NANOS3", "TFAP2C","CXCR4" ),
+  TE = c("CDX2" ,"GATA3", "KRT7", "GATA2", "TBX3"),
+  Amnion = c("TFAP2A", "HAND1", "WNT6")
+)
+
+dot_plot<-DotPlot(ref_gastruloid2, features = features_organized) +
+  scale_color_gradientn(colors = c("blue", "red")) +  
+  ggtitle("ref_gastruloid2 DotPlot of gene expression") +
+  RotatedAxis()
+dot_plot
+
+output_folder <- "ref_gastruloid_figs"
+
+ggsave(
+  filename = paste0(output_folder,"/ref_gastruloid2_dotplot.png"),
+  plot = dot_plot,
+  width = 12,
+  height = 8
+)
+```
+
+```{r}
+features_organized <- list(
+  Ectoderm = "SOX2",
+  Epiblast = c("NODAL", "GDF3"),
+  Mesoderm = c("DLL3", "LHX1", "TBX6", "MESP1", "PDGFRA"),
+  Endoderm = c("FOXA2"),
+  PGC = c("NANOS3", "TFAP2C","CXCR4" ),
+  TE = c("KRT7", "GATA2"),
+  Amnion =  "WNT6"
+)
+
+dot_plot<-DotPlot(ref_gastruloid2, features = features_organized) +
+  scale_color_gradientn(colors = c("blue", "red")) +  
+  ggtitle("ref_gastruloid2 filtered DotPlot of gene expression") +
+  RotatedAxis()
+dot_plot
+output_folder <- "ref_gastruloid_figs"
+
+ggsave(
+  filename = paste0(output_folder,"/ref_gastruloid2_dotplot_filter.png"),
+  plot = dot_plot,
+  width = 12,
+  height = 8
+)
+```
+
+-----------------------------------------------------------------------------------------------------------------------------
+
+
+```{r}
+# List of objects to integrate
+object_list <- list(ref_gastruloid1, ref_gastruloid2)
+object_list
+```
+
+```{r}
+combined_ref_data <- merge(ref_gastruloid1, y = ref_gastruloid2)
+```
+
+
+
+
+```{r}
+combined_ref_data@meta.data
+```
+
+```{r}
+Idents(combined_ref_data)<-"orig.ident"
+unique(Idents(combined_ref_data))
+```
+
+```{r}
+vln_plot <- VlnPlot(
+  combined_ref_data,
+  features = c("nFeature_RNA", "nCount_RNA", "percent.mt"),
+  ncol = 3,
+  group.by = "orig.ident",
+  cols = c("ref_gastruloid1" = "salmon", "ref_gastruloid2" = "purple")
+) +
+  theme(aspect.ratio = 1) +
+  plot_annotation(
+    title = "Combined Reference gastruloid Models",
+    theme = theme(
+      plot.title = element_text(size = 26, face = "bold", hjust = 0.5)
+    )
+  )
+
+
+vln_plot
+
+output_folder <- "ref_gastruloid_figs"
+
+ggsave(
+  filename = paste0(output_folder,"/VlnPlot_merge_ref.png"),
+  plot = vln_plot,
+  width = 10,
+  height = 5,
+  #increase title size
+  
+)
+```
+
+```{r}
+# Proceed with downstream analysis as if it's a single dataset
+combined_ref_data <- NormalizeData(combined_ref_data, verbose=FALSE)
+```
+
+```{r}
+combined_ref_data <- FindVariableFeatures(combined_ref_data, verbose=FALSE)
+```
+
+
+```{r}
+combined_ref_data <- ScaleData(combined_ref_data)
+```
+
+```{r}
+combined_ref_data <- RunPCA(combined_ref_data)
+```
+
+
+```{r}
+elbow_plot <- ElbowPlot(combined_ref_data, ndims=50)+ggtitle("Combined Reference gastruloid Models") 
+elbow_plot
+
+output_folder <- "ref_gastruloid_figs"
+
+ggsave(
+  filename = paste0(output_folder,"/ElbowPlot_combined_ref_data.png"),
+  plot = elbow_plot,
+  width = 8,
+  height = 6
+)
+```
+
+
+```{r}
+combined_ref_data <- RunUMAP(combined_ref_data, dims = 1:20, verbose=FALSE)
+```
+
+```{r}
+#0.5= ref_gastruloid1
+#0.4= combined_ref
+#2.3= ref_gastruloid2
+# Finding neighbors and clusters
+combined_ref_data <- FindNeighbors(combined_ref_data, dims = 1:20)
+combined_ref_data <- FindClusters(combined_ref_data, resolution = 0.5, verbose=FALSE)
+combined_ref_data
+```
+
+```{r}
+DimPlot(combined_ref_data, reduction = "umap", label = TRUE, split.by = "orig.ident") + ggtitle("combined_ref_data_umap")+ theme(aspect.ratio = 1) +  scale_color_igv()
+```
+
+```{r}
+custom_colors_combined_ref<- c(
+  "ref_gastruloid1" = "salmon",  # Light red
+  "ref_gastruloid2" = "purple"   # Purple
+)
+umap <- DimPlot(combined_ref_data, reduction = "umap", group.by = "orig.ident") + 
+  ggtitle("Combined Reference gastruloid")+theme(aspect.ratio = 1) +  scale_color_manual(values = custom_colors_combined_ref)
+umap
+
+output_folder <- "ref_gastruloid_figs"
+
+ggsave(
+  filename = paste0(output_folder,"/combined_ref_data_umap.png"),
+  plot = umap,
+  width = 5,
+  height = 5
+)
+
+```
+
+```{r}
+genes_of_interest <- c("SOX2", "NES", "ID3", "VIM","NANOG", "POU5F1", "DPPA4", "GDF3", "NODAL","TDGF1","T","MIXL1", "EOMES", "KDR", "DLL3", "LHX1","APLN", "TBX6", "MESP1", "HAS2", "PDGFRA","SOX17", "PRDM1", "FOXA2", "GATA6","NANOS3", "TFAP2C", "CXCR4","CDX2", "GATA3", "KRT7", "GATA2", "TBX3","TFAP2A","HAND1", "WNT6")
+
+# Loop through genes of interest and save plots in the folder
+for (gene in genes_of_interest) {
+  if (gene %in% rownames(combined_ref_data)) {
+    # Generate the plot
+    plot <- FeaturePlot(combined_ref_data, features = gene, cols = c("lightgrey", "blue")) + 
+            ggtitle(paste("combined_ref_data Expression of", gene, "on UMAP")) + 
+            theme(aspect.ratio = 1)
+    
+    print(plot)
+  }
+  
+}
+```
+
+
+```{r}
+# filtered marker genes of interest
+marker_genes <- c("SOX2", "NODAL", "GDF3", "DLL3", "LHX1","FOXA2", "NANOS3", "GATA2", "KRT7", "WNT6")
+
+# Define the output folder
+output_folder <- "Combined_ref_featureplot"
+
+# Create the folder if it doesn't exist
+if (!dir.exists(output_folder)) {
+  dir.create(output_folder)
+}
+
+for (gene in marker_genes) {
+  if (gene %in% rownames(combined_ref_data)) {
+    # Generate the plot
+    plot <- FeaturePlot(combined_ref_data, features = gene, cols = c("lightgrey", "blue")) + 
+            ggtitle(paste("combined_ref_data Expression of", gene, "on UMAP")) + 
+            theme(aspect.ratio = 1)
+
+    print(plot)
+
+# Save the plot
+    ggsave(
+      filename = file.path(output_folder, paste0(gene, "_FeaturePlot.png")),
+      plot = plot,
+      width = 6,
+      height = 6,
+      dpi = 300
+    )
+  }
+}
+```
+
+```{r}
+head(combined_ref_data@meta.data)
+```
+
+
+```{r}
+combined_ref_data$ident <- factor(combined_ref_data$ident, levels = c(
+  "Ectoderm", "EPI-like", "Mesoderm-1", "Mesoderm-2", "Endoderm", "hPGCLC", "ExE-like"
+))
+Idents(combined_ref_data) <- "ident"
+
+
+features_organized <- list(
+  Ectoderm = c("SOX2", "NES", "VIM","ID3"),
+  Epiblast = c("NANOG", "POU5F1", "DPPA4", "NODAL", "GDF3", "TDGF1"),
+  Mesoderm = c("T", "MIXL1", "EOMES", "KDR","DLL3", "LHX1", "APLNR", "TBX6", "MESP1", "HAS2", "PDGFRA"),
+  Endoderm = c("SOX17", "PRDM1", "FOXA2", "GATA6"),
+  PGC = c("NANOS3", "TFAP2C","CXCR4" ),
+  TE = c("CDX2" ,"GATA3", "KRT7", "GATA2", "TBX3"),
+  Amnion = c("TFAP2A", "HAND1", "WNT6")
+)
+
+dot_plot <- DotPlot(combined_ref_data, features = features_organized) +
+  scale_color_gradientn(colors = c("blue", "red")) +
+  ggtitle("combined_ref_data DotPlot of gene expression") +
+  RotatedAxis() +
+  theme(
+    axis.text.x = element_text(angle = 45, hjust = 1, size = 9),
+    axis.text.y = element_text(size = 9),
+    plot.title = element_text(hjust = 0.5, size = 14),
+    axis.ticks.length = unit(0.15, "cm"),
+    axis.ticks = element_line(size = 0.3),
+    panel.grid.major = element_blank(),  # remove gridlines if any
+    panel.spacing = unit(0.5, "lines"),  # tighter panel spacing
+    plot.margin = margin(10, 10, 10, 10)  # reduce outer whitespace
+  )
+
+dot_plot
+
+output_folder <- "ref_gastruloid_figs"
+ggsave(
+  filename = paste0(output_folder, "/combined_ref_data_dotplot.png"),
+  plot = dot_plot,
+  width = 12,
+  height = 4,  # slightly smaller height
+  dpi = 300
+)
+
+```
+
+```{r}
+features_organized <- list(
+  Ectoderm = "SOX2",
+  Epiblast = c( "NODAL", "GDF3"),
+  Mesoderm = c("T", "MIXL1", "EOMES", "KDR","DLL3", "LHX1", "APLNR", "TBX6", "MESP1", "HAS2", "PDGFRA"),
+  Endoderm = c("SOX17", "PRDM1", "FOXA2", "GATA6"),
+  PGC = c("NANOS3", "TFAP2C","CXCR4" ),
+  TE = c("CDX2" ,"GATA3", "KRT7", "GATA2", "TBX3"),
+  Amnion = c("TFAP2A", "HAND1", "WNT6")
+)
+
+# dot_plot<-DotPlot(combined_ref_data, features = features_organized) +
+#   scale_color_gradientn(colors = c("blue", "red")) +  
+#   ggtitle("combined_ref_data subset DotPlot of gene expression") +
+#   RotatedAxis()
+# dot_plot
+
+dot_plot <- DotPlot(
+  combined_ref_data,
+  features = features_organized,
+  dot.scale = 15   # increase dot size (default is 6)
+) +
+  scale_color_gradientn(colors = c("blue", "red")) +
+  ggtitle("combined_ref_data subset DotPlot of gene expression") +
+  RotatedAxis() +
+  theme(
+    plot.title = element_text(size = 20, face = "bold"),
+    axis.title.x = element_text(size = 30), # increase x-axis title size
+    axis.title.y = element_text(size = 30), # increase y-axis title size
+    axis.text.x = element_text(size = 16), # increase x-axis text size
+    axis.text.y = element_text(size = 16), # increase y-axis text size
+    legend.title = element_text(size = 18), # increase legend title size
+    legend.text = element_text(size = 20), # increase legend text size
+  )
+
+dot_plot
+
+
+output_folder <- "ref_gastruloid_figs"
+
+ggsave(
+  filename = paste0(output_folder,"/combined_ref_data_subset_dotplot.png"),
+  plot = dot_plot,
+  width = 20,
+  height = 7
+)
+```
+
+```{r}
+
+output_folder <- "ref_gastruloid_figs"
+custom_colors <- c(
+  "Ectoderm" = "blue",      # Sky blue
+  "Endoderm" = "gold",      # Yellow
+  "EPI-like" = "darkgrey",       # Light gray
+  "ExE-like" = "forestgreen",      # Green
+  "hPGCLC" = "purple",        # Purple
+  "Mesoderm-1" = "tomato",    # Red-orange
+  "Mesoderm-2" = "deeppink"     # Pink/magenta
+)
+
+
+dimplot=DimPlot(combined_ref_data, reduction = "umap", label=TRUE,group.by = "ident")+
+  theme(aspect.ratio = 1)  +
+  ggtitle(" Annotated Combined Reference gastruloids") +
+  scale_color_manual(values = custom_colors)
+dimplot
+
+ggsave(
+  filename = paste0(output_folder,"/Umap_annotated_combined_ref.png"),
+  plot = dimplot,
+  width = 5.6,
+  height = 5
+)
+
+dimplot_split=DimPlot(combined_ref_data, reduction = "umap", split.by = "orig.ident", group.by="ident")+theme(aspect.ratio = 1) +
+  ggtitle("Split UMAP with Annotated Clusters") +  scale_color_manual(values = custom_colors)
+
+dimplot_split
+
+ggsave(
+  filename = paste0(output_folder,"/Umap_annotated_split_combined_ref.png"),
+  plot = dimplot_split,
+  width = 7,
+  height = 5
+  
+)
+```
+
+```{r}
+saveRDS(ref_gastruloid1, file = "ref_gastruloid1.rds")
+saveRDS(ref_gastruloid2, file = "ref_gastruloid2.rds")
+```
+
+
+```{r}
+# Save the Seurat object to an RDS file
+saveRDS(combined_ref_data, file = "combined_ref.rds")
+
+```
+
+########################################
+
+```{r}
+# Identify a set of features that are repeatedly variable across both datasets.
+# These features will be used to find "anchors" during integration.
+features <- SelectIntegrationFeatures(object.list =list(ref_gastruloid1, ref_gastruloid2))
+head(features)
+```
+
+```{r}
+# Find "anchors", which are pairs of cells (one from each dataset) in similar biological states.
+# These anchors will be used for integrating the datasets.
+
+anchors <- FindIntegrationAnchors(object.list = object_list, dims = 1:30, verbose=FALSE)
+anchors
+```
+
+```{r}
+# Use the identified anchors to integrate the two datasets.
+# The integration step aligns the datasets and creates a new "integrated" assay that corrects for batch effects.
+integrated_ref_data <- IntegrateData(anchorset = anchors, dims = 1:30, verbose=FALSE)
+integrated_ref_data 
+```
+
+```{r}
+Assays(integrated_ref_data)
+```
+
+
+```{r}
+# Proceed with integrated object analysis
+DefaultAssay(integrated_ref_data) <- "integrated"
+```
+
+
+```{r}
+integrated_ref_data <- ScaleData(integrated_ref_data)
+```
+
+```{r}
+integrated_ref_data <- RunPCA(integrated_ref_data)
+```
+
+
+```{r}
+elbow_plot <- ElbowPlot(integrated_ref_data, ndims=50)+ggtitle("Elbow Plot for Integrated ref_gastruloid Dataset")
+elbow_plot
+
+output_folder <- "ref_gastruloid_figs"
+
+ggsave(
+  filename = paste0(output_folder,"/ElbowPlot_integrated_ref_data.png"),
+  plot = elbow_plot,
+  width = 8,
+  height = 6
+)
+```
+
+```{r}
+integrated_ref_data <- RunUMAP(integrated_ref_data, dims = 1:20, verbose=FALSE)
+```
+
+```{r}
+integrated_ref_data <- FindNeighbors(integrated_ref_data, dims = 1:20)
+integrated_ref_data <- FindClusters(integrated_ref_data, resolution = 0.5)
+integrated_ref_data@meta.data
+
+```
+
+
+```{r}
+ dimplot=DimPlot(integrated_ref_data, reduction = "umap", group.by = "orig.ident")+ggtitle("integrated_ref_data")+theme(aspect.ratio = 1) 
+dimplot +  scale_color_igv() 
+output_folder <- "ref_gastruloid_figs"
+
+ggsave(
+  filename = paste0(output_folder,"/umap_integrated_ref_data.png"),
+  plot = dimplot,
+  width = 8,
+  height = 8
+)
+```
+
+```{r}
+
+integrated_ref_data$ident <- factor(integrated_ref_data$ident, levels = c(
+  "Ectoderm", "EPI-like", "Mesoderm-1", "Mesoderm-2", "Endoderm", "hPGCLC", "ExE-like"
+))
+Idents(integrated_ref_data) <- "ident"
+
+umap <- DimPlot(integrated_ref_data, reduction = "umap", split.by = "orig.ident") + 
+  ggtitle("Integrated ref_gastruloid Data UMAP by Orig.ident")+theme(aspect.ratio = 1) +  scale_color_igv() 
+umap 
+
+output_folder <- "ref_gastruloid_figs"
+
+ggsave(
+  filename = paste0(output_folder,"/integrated_ref_data_umap.png"),
+  plot = umap,
+  width = 8,
+  height = 5
+)
+
+```
+
+
+```{r}
+custom_colors <- c(
+  "Ectoderm" = "blue",      # dark blue
+  "Endoderm" = "gold",      # Yellow
+  "EPI-like" = "darkgrey",       # Light gray
+  "ExE-like" = "forestgreen",      # Green
+  "hPGCLC" = "purple",        # Purple
+  "Mesoderm-1" = "tomato",    # Red-orange
+  "Mesoderm-2" = "deeppink"     # Pink/magenta
+)
+
+umap <- DimPlot(
+  integrated_ref_data,
+  reduction = "umap",
+  label = TRUE,
+  label.size = 4,
+  repel = TRUE,
+  split.by = "orig.ident",
+  group.by = "ident"
+) +
+  theme(aspect.ratio = 1,,plot.title = element_text(size = 15) ) +
+  ggtitle("Integrated UMAP with Annotated Clusters (Anchor Based)") +
+  scale_color_manual(values = custom_colors)
+umap
+
+output_folder <- "ref_gastruloid_figs"
+ggsave(
+  filename = paste0(output_folder, "/int_Annotated_integrated_ref_UMAP.png"),
+  plot = umap,
+  width = 7,
+  height = 5
+)
+
+```
+
+```{r}
+head(Idents(integrated_ref_data))
+```
+
+```{r}
+# Add the renamed cluster identities as a column in the metadata
+integrated_ref_data$annotated_clusters <- Idents(integrated_ref_data)
+
+# Verify that the cluster labels have been added to the metadata
+head(integrated_ref_data@meta.data)
+
+```
+
+```{r}
+integrated_ref_meta=integrated_ref_data@meta.data
+integrated_ref_meta 
+```
+
+```{r}
+# Get a summary of cell counts for each annotated population
+cell_counts <- table(Idents(integrated_ref_data))
+
+print(cell_counts)
+
+```
+
+
+**Harmony based integration**
+
+```{r}
+integrated_ref_data_harmony<-integrated_ref_data
+```
+
+```{r}
+DefaultAssay(integrated_ref_data_harmony) <- "RNA"
+
+integrated_ref_data_harmony <- IntegrateLayers(
+  object = combined_ref_data, method = HarmonyIntegration,
+  orig.reduction = "pca", new.reduction = "harmony",
+  verbose = FALSE
+)
+```
+
+```{r}
+elbow_plot <- ElbowPlot(integrated_ref_data_harmony, ndims=50)+ggtitle("Elbow Plot for integrated ref_gastruloid data (Harmony)") 
+elbow_plot
+```
+
+
+```{r}
+integrated_ref_data_harmony <- FindNeighbors(integrated_ref_data_harmony, reduction = "harmony", dims = 1:20)
+integrated_ref_data_harmony <- FindClusters(integrated_ref_data_harmony, resolution = 0.5)
+
+integrated_ref_data_harmony <- RunUMAP(integrated_ref_data_harmony, reduction = "harmony", reduction.name = "umap.harmony", dims = 1:20)
+
+# UMAP visualization
+
+DimPlot(integrated_ref_data_harmony, reduction = "umap.harmony", group.by = "orig.ident") +
+  theme(aspect.ratio = 1)+  scale_color_igv() 
+
+DimPlot(integrated_ref_data_harmony, reduction = "umap.harmony", split.by = "orig.ident") +
+  theme(aspect.ratio = 1)+  scale_color_igv() 
+
+```
+
+```{r}
+
+custom_colors <- c(
+  "Ectoderm" = "darkblue",      # Sky blue
+  "Endoderm" = "gold",      # Yellow
+  "EPI-like" = "darkgrey",       # Light gray
+  "ExE-like" = "forestgreen",      # Green
+  "hPGCLC" = "purple",        # Purple
+  "Mesoderm-1" = "tomato",    # Red-orange
+  "Mesoderm-2" = "deeppink"     # Pink/magenta
+)
+
+dimplot=DimPlot(integrated_ref_data_harmony, reduction = "umap.harmony", repel=TRUE, split.by = "orig.ident", label = TRUE, group.by = "ident") + ggtitle("Integrated ref_gastruloid Data UMAP with Harmony") +
+  theme(aspect.ratio = 1)+  scale_color_manual(values = custom_colors)
+dimplot
+
+ggsave(
+  filename = paste0(output_folder,"/integrated_ref_data_harmony_umap.png"),
+  plot = dimplot,
+  width = 7,
+  height = 5
+)
+```
+
+
+```{r}
+# Save the Seurat object to an RDS file
+saveRDS(integrated_ref_data, file = "integrated_ref_data.rds")
+
+```
+

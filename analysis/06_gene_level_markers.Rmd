@@ -1,0 +1,110 @@
+---
+title: "Differential expression"
+author: "Shyanon Rai"
+date: "2025-04-16"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+# Repo setup: all input/output files live in ../data (see data/README.md).
+# Scripts read and write files by bare filename, so we point the working
+# directory there. analysis_dir keeps a handle on this folder for helper scripts.
+analysis_dir <- normalizePath(".")
+knitr::opts_knit$set(root.dir = normalizePath("../data"))
+```
+
+```{r}
+suppressPackageStartupMessages({
+  library(Seurat)
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(patchwork) 
+library(biomaRt)
+library(reshape2)
+library(tibble)
+library(pheatmap)
+library(stringr)
+library(ggsci)
+library(circlize)
+library(ComplexHeatmap)
+})
+```
+
+```{r}
+combined_seurat <- readRDS("combined_seurat.rds")
+combined_seurat 
+```
+
+```{r}
+combined_seurat@meta.data
+```
+
+```{r}
+#check assay
+DefaultAssay(combined_seurat)
+
+## Switch to transcript assay
+DefaultAssay(combined_seurat) <- "gene"
+combined_seurat
+```
+
+```{r}
+dim(LayerData(combined_seurat, assay = "gene"))
+dim(LayerData(combined_seurat, assay = "transcript"))
+```
+
+```{r}
+all_transcripts <- as.data.frame(rownames(combined_seurat))
+all_transcripts
+```
+
+---------------
+#### *FindallMarkers for all*
+
+```{r}
+# Set the active identity class for differential expression analysis
+# This determines which groups will be compared in FindAllMarkers()
+
+Idents(combined_seurat) <- "gene_predicted.id"
+table(Idents(combined_seurat))
+```
+
+
+
+```{r}
+#Fold Change=e^0.1≈1.105, 1-1.105=0.105
+#so 10.5% increase in expression between two groups.
+
+#min.pct = 0.10 means that a gene must be expressed in at least 10% of the cells in either of the two groups being compared to be considered for differential expression analysis.
+#pct.1 and pct.2 in the output indicate the percentage of cells expressing the gene in each group.
+
+DefaultAssay(combined_seurat)<-"gene"
+gene_markers <- FindAllMarkers(
+  combined_seurat,
+  only.pos = FALSE,
+  logfc.threshold = 0.1, # log fold change threshold of 0.1 (approximately 10.5% increase)
+  min.pct = 0.1 # genes expressed in at least 10% of cells in either cluster 
+)
+
+gene_markers
+
+#findall operates in normalized counts+finds cluster infor from the idents/metadata slot
+#these are not unique transcripts; the same transcript can appear in multiple clusters in DE results.
+```
+
+
+```{r}
+table(gene_markers$cluster)
+```
+
+
+```{r}
+length(unique(gene_markers$gene))
+```
+
+
+```{r}
+saveRDS(gene_markers, "gene_level_markers.rds")
+```
+

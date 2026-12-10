@@ -1,0 +1,627 @@
+---
+title: "gene_argen"
+output: html_document
+date: "2024-10-25"
+---
+
+```{r setup, include=FALSE}
+# Repo setup: all input/output files live in ../data (see data/README.md).
+# Scripts read and write files by bare filename, so we point the working
+# directory there. analysis_dir keeps a handle on this folder for helper scripts.
+analysis_dir <- normalizePath(".")
+knitr::opts_knit$set(root.dir = normalizePath("../data"))
+```
+
+```{r}
+library(Seurat)
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(patchwork) 
+```
+
+```{r}
+gene_counts = read.csv("NYU_m84190_240730_184722_s4_gene_count_matrix_ed3.csv",
+                           header = TRUE)
+gene_counts[1:5,1:5]
+```
+
+```{r}
+dim(gene_counts)
+```
+
+```{r}
+gene_data=gene_counts
+```
+
+```{r}
+rownames(gene_data) = gene_data$X
+
+gene_data = gene_data[,-1]
+head(gene_data)
+
+```
+
+####biomart 
+
+```{r}
+library(biomaRt)
+
+# Set up biomaRt to use the Ensembl database
+# mart <- useMart("ensembl", dataset = "hsapiens_gene_ensembl")
+
+
+# # Extract the Ensembl IDs from the row names of gene_data
+# genes_ens<- rownames(gene_data)
+# 
+# # Get HGNC symbols for each Ensembl ID
+# gene_annotations <- getBM(
+#     attributes = c("ensembl_gene_id", "hgnc_symbol"),
+#     filters = "ensembl_gene_id",  # How we filter BioMart's data
+#     values = genes_ens, #our ensembl id
+#     mart = mart #The BioMart database
+# )
+# gene_annotations
+```
+
+```{r}
+gene_annotations <- readRDS("gene_annotations.rds")
+```
+
+```{r}
+#explore gene_annotations df
+sum(gene_annotations$hgnc_symbol == "")
+sum(duplicated(gene_annotations$hgnc_symbol))
+
+sum(duplicated(gene_annotations$ensembl_gene_id))
+```
+
+```{r}
+# Check for duplicated HGNC symbols in the biomart annotations
+
+gene_annotation_hgnc_dup<-gene_annotations %>%
+  filter(hgnc_symbol != "") %>% #keep non-empty symbols
+  group_by(hgnc_symbol) %>%
+  filter(n() > 1) %>%
+  arrange(hgnc_symbol) #alphabetical order
+gene_annotation_hgnc_dup
+```
+
+```{r}
+# Check for duplicated Ensembl IDs in the biomart annotations
+dup_ensmbl <- gene_annotations %>%
+  group_by(ensembl_gene_id) %>%
+  filter(n() > 1) %>%
+  ungroup() %>%
+  arrange(ensembl_gene_id)
+dup_ensmbl
+```
+
+#### match orginal gene_data with biomart ensembl_gene_id
+
+```{r}
+head(gene_data)
+```
+
+```{r}
+# Add ensembl ID as a column in gene_data for joining
+gene_data$ensembl_gene_id <- rownames(gene_data)
+
+#right join will keep all rows from gene_data
+gene_data <- right_join(
+  gene_annotations,
+  gene_data,
+  by = "ensembl_gene_id"
+)
+
+
+head(gene_data) #1 more row than original gene_data because duplicated ensembl_gene_id in biomart
+```
+
+```{r}
+# Count NAs and empty strings in gene_data
+sum(is.na(gene_data$hgnc_symbol) | gene_data$hgnc_symbol == "")
+
+```
+
+```{r}
+dim(gene_data)
+#drop NA
+gene_data =drop_na(gene_data, hgnc_symbol)
+dim(gene_data)
+```
+
+```{r}
+dim(gene_data)
+gene_data= filter(gene_data, hgnc_symbol != "")
+dim(gene_data)
+```
+
+```{r}
+# Replace missing or empty hgnc_symbol with ensembl_gene_id
+# gene_data <- gene_data %>%
+#   mutate(hgnc_symbol = if_else(hgnc_symbol == "" | is.na(hgnc_symbol), ensembl_gene_id, hgnc_symbol))
+# gene_data
+```
+
+```{r}
+#checking the repeats for hgnc_symbol
+gene_data_hgnc_dup<-gene_data %>%
+  group_by(hgnc_symbol) %>%
+  filter(n() > 1) %>%
+  dplyr::select(ensembl_gene_id, hgnc_symbol) %>%
+  arrange(hgnc_symbol)
+gene_data_hgnc_dup
+```
+
+```{r}
+# Calculate total counts for each gene across all cells
+gene_data$total_count <- rowSums(dplyr::select(gene_data, where(is.numeric)))
+
+# Show duplicated rows with total count
+#keep all important here
+dup_rows <- gene_data %>%
+  filter(hgnc_symbol %in% gene_data_hgnc_dup$hgnc_symbol) %>%
+  arrange(hgnc_symbol, desc(total_count)) %>%
+  distinct(hgnc_symbol, .keep_all = TRUE) %>%
+  dplyr::select(ensembl_gene_id, hgnc_symbol, total_count, everything())
+head(dup_rows)
+```
+
+```{r}
+# Remove duplicates by keeping the row with the highest total_count
+gene_data <- gene_data %>%
+  arrange(desc(total_count)) %>%
+  distinct(hgnc_symbol, .keep_all = TRUE)
+
+rownames(gene_data) <- gene_data$hgnc_symbol
+
+# Drop helper columns 
+gene_data <- gene_data %>%
+  dplyr::select(-c(total_count, ensembl_gene_id, hgnc_symbol))
+head(gene_data)
+```
+
+```{r}
+dim(gene_data)
+```
+
+####create seurat object and preprocess
+
+```{r}
+#include features detected in at least 10 cells
+gene_argen=CreateSeuratObject(counts =gene_data, project = "gene_argen",
+                                 min.cells = 10, min.features = 200)
+head(gene_argen)
+```
+
+```{r}
+gene_argen
+```
+
+```{r}
+#total number of  RNA/UMI and features
+sum(gene_argen@meta.data$nCount_RNA)
+sum(gene_argen$nFeature_RNA)
+```
+
+```{r}
+# Identify mitochondrial genes
+grep(pattern = "^MT-", x = rownames(gene_argen), value = TRUE)
+```
+
+```{r}
+#counts: Each value in the matrix tells you how many times a specific transcript was detected in a specific cell.
+gene_argen[['RNA']]$count[1:5,1:5]
+```
+
+```{r}
+gene_argen[["percent.mt"]] <- PercentageFeatureSet(gene_argen, pattern = "^MT-")
+head(gene_argen)
+```
+
+```{r}
+vln_plot<-VlnPlot(gene_argen, features = c("nFeature_RNA", "nCount_RNA", "percent.mt"), ncol = 3)+theme(aspect.ratio = 1) + plot_annotation(title = "Gene Argen Violin Plot", theme = theme(
+      plot.title = element_text(size = 16, face = "bold", hjust = 0.5)))
+
+vln_plot
+
+output_folder <- "argentag_gene_figs"
+
+# Create the folder if it doesn't exist
+if (!dir.exists(output_folder)) {
+  dir.create(output_folder)
+}
+ggsave(
+  filename = paste0(output_folder,"/VlnPlot_gene_argen.png"),
+  plot = vln_plot,
+  width = 6,
+  height = 4
+)
+
+```
+
+```{r} 
+gene_argen<- subset(gene_argen, subset = nFeature_RNA >500 & nFeature_RNA < 2000 & nCount_RNA>1000 & percent.mt < 15)
+gene_argen
+```
+
+```{r}
+vln_plot<-VlnPlot(gene_argen, features = c("nFeature_RNA", "nCount_RNA", "percent.mt"), ncol = 3)+theme(aspect.ratio = 1) + plot_annotation(title = "Gene Argen Violin Plot", theme = theme(
+      plot.title = element_text(size = 16, face = "bold", hjust = 0.5)))
+vln_plot
+
+output_folder <- "argentag_gene_figs"
+
+ggsave(
+  filename = paste0(output_folder,"/VlnPlot_filtered_gene_argen.png"),
+  plot = vln_plot,
+  width = 10,
+  height = 8
+)
+```
+
+```{r}
+gene_argen <- NormalizeData(gene_argen, normalization.method = "LogNormalize", scale.factor = 10000)
+```
+
+```{r, fig.width=10, fig.height=6}
+
+#these genes are typically the most informative for identifying distinct cell populations thus are crucial for distinguishing between different cell types.
+gene_argen <- FindVariableFeatures(gene_argen, selection.method = "vst", nfeatures = 2000)
+
+top10 <- head(x = VariableFeatures(gene_argen), 10)
+top10
+
+#this function visualizes the expression variability of genes across all cells,
+# helping to identify genes that contribute most to cellular heterogeneity.
+plot1 <- VariableFeaturePlot(gene_argen)+theme(aspect.ratio = 1) 
+
+plot2 <- LabelPoints(plot = plot1, points = top10, repel = TRUE)
+
+CombinePlots(plots = list(plot1, plot2))+ plot_annotation(title = "Top 10 Variable Features for gene_argen Data", theme = theme(plot.title = element_text(size = 16, face = "bold", hjust = 0.5)))
+CombinePlots
+
+```
+
+
+```{r}
+gene_argen <- ScaleData(gene_argen)
+```
+
+```{r}
+#PCA is a linear dimensionality reduction technique. It transforms data into a lower-dimensional space while retaining as much variance as possible, assuming that the data can be represented in a linearly transformed space.
+gene_argen <- RunPCA(gene_argen)
+```
+
+```{r}
+#using the ElbowPlot to determine the optimal number of principal components to use by identifying where the plot starts to plateau
+elbow_plot <- ElbowPlot(gene_argen, ndims=50)+ggtitle("Elbow Plot for Gene Argen")
+elbow_plot
+
+output_folder <- "argentag_gene_figs"
+
+ggsave(
+  filename = paste0(output_folder,"/ElbowPlot_gene_argen.png"),
+  plot = elbow_plot,
+  width = 8,
+  height = 6
+)
+```
+
+```{r}
+#non-linear dimensional reduction techniques, such as tSNE and UMAP, are used to visualize high-dimensional data in a two-dimensional space.
+gene_argen <- RunUMAP(gene_argen, dims=1:10, verbose = FALSE) # using the same PCs as for clustering
+```
+
+```{r}
+DimPlot(gene_argen, reduction = "umap")+theme(aspect.ratio = 1)+ggtitle("Gene Argen UMAP")
+```
+
+```{r}
+#Identifies clusters at different resolutions.
+
+gene_argen<- FindNeighbors(gene_argen, dims=1:10)
+gene_argen <- FindClusters(gene_argen, resolution = c(0.1,0.2, 0.3,0.4, 0.5, 0.7,0.8, 1,1.3), verbose = FALSE)
+gene_argen
+```
+
+```{r}
+Idents(gene_argen) <- "RNA_snn_res.0.5"
+unique(Idents(gene_argen))
+```
+
+```{r}
+library(ggsci)
+DimPlot(gene_argen, group.by = "RNA_snn_res.0.5", label = TRUE)+ ggtitle("Gene Argen UMAP")+theme(aspect.ratio = 1) +scale_color_igv()
+
+```
+
+```{r}
+# genes_of_interest <- c("SOX2", "NES",  "VIM", "ID3","NANOG", "POU5F1", "DPPA4","NODAL","GDF3", "TDGF1","TBXT","MIXL1", "EOMES", "KDR", "DLL3", "LHX1","APLNR", "TBX6", "MESP1", "HAS2", "PDGFRA","SOX17", "PRDM1", "FOXA2", "GATA6", "CXCR4","NANOS3", "TFAP2C","CDX2", "GATA3", "KRT7", "GATA2", "TBX3","TFAP2A","HAND1", "WNT6","FOXA1","GATA4", "SOX17","ISL1")
+# 
+# # Define the output folder
+# output_folder <- "feature_plots_gene_argen"
+# 
+# # Create the folder if it doesn't exist
+# if (!dir.exists(output_folder)) {
+#   dir.create(output_folder, recursive = TRUE)
+# }
+# 
+# # Loop over each gene to generate and print feature plots
+# for (gene in genes_of_interest) {
+#   if (gene %in% rownames(gene_argen)) {
+#     # Generate the feature plot for the current gene
+#     plot <- FeaturePlot(gene_argen, features = gene, order = TRUE, cols = c("lightgrey", "blue")) + 
+#             ggtitle(paste("Expression of", gene, "on UMAP"))+ theme(aspect.ratio = 1)
+# 
+#     # Print the plot
+#     print(plot)
+#     
+#     # Save the plot with a white background
+#     ggsave(filename = file.path(output_folder, paste0("GeneArgen_", gene, "_UMAP.png")), 
+#            plot = plot, width = 6, height =8, dpi = 300)
+#   } else {
+#     message("Gene ", gene, " not found in dataset.")
+# 
+# }
+# 
+# }
+```
+
+```{r}
+
+# Annotate clusters with known cell types
+cluster_annotations <- c(
+     "1" = "EPI-like",
+    
+     "2" = "Endoderm",
+    
+     "0" = "Mesoderm",
+     "6" = "Mesoderm",
+     "4" = "ExE-like",
+     "5" = "ExE-like",
+  
+     "3" = "hPGCLC"
+
+)
+
+# Apply the annotations to the Seurat object
+gene_argen <- RenameIdents(gene_argen, cluster_annotations)
+
+```
+
+```{r}
+unique(Idents(gene_argen))
+```
+
+```{r}
+order <- c("Endoderm","EPI-like", "ExE-like", "hPGCLC", "Mesoderm")
+
+# Factor the Idents
+gene_argen$ident <- factor(Idents(gene_argen), levels = order)
+Idents(gene_argen) <- gene_argen$ident
+```
+
+```{r}
+head(gene_argen@meta.data)
+```
+
+```{r}
+
+# UMAP with annotated clusters
+umap<-DimPlot(gene_argen, reduction = "umap", label.size = 4, group.by = "ident") +
+  ggtitle("Gene Argen Annotated Clusters") +
+  theme(aspect.ratio = 1) +  scale_color_igv()
+umap
+
+output_folder <- "argentag_gene_figs"
+
+ggsave(
+  filename = paste0(output_folder,"/UMAP_Annotated_Clusters_gene_argen.png"),
+  plot = umap,
+  width = 5,
+  height =5
+)
+
+```
+
+
+
+
+```{r}
+table(Idents(gene_argen))
+```
+
+
+```{r}
+gene_argen_meta <- as.data.frame(gene_argen@meta.data)
+summary_stats <- gene_argen_meta %>%
+    summarise(
+      avg_Feature = mean(nFeature_RNA),
+      avg_Count = mean(nCount_RNA),
+      med_Feature = median(nFeature_RNA),
+      med_Count = median(nCount_RNA)
+    )
+summary_stats
+```
+
+```{r}
+head(gene_argen@meta.data)
+```
+
+```{r}
+saveRDS(gene_argen, file = "gene_argen_original.rds")
+
+```
+####
+
+*Transfer labels*
+
+
+```{r}
+integrated_ref_data <- readRDS(file = "integrated_ref_data.rds")
+integrated_ref_data
+```
+```{r}
+head(integrated_ref_data)
+```
+
+```{r}
+#transfer predicted.id from gene_argen_subset to gene_argen
+transfer_anchors <- FindTransferAnchors(
+ reference = integrated_ref_data, 
+  query = gene_argen, 
+  dims = 1:20, 
+ reference.reduction = "pca"
+)
+transfer_anchors
+```
+
+```{r}
+predictions <- TransferData(
+  anchorset = transfer_anchors, 
+  refdata = integrated_ref_data$ident, 
+  dims = 1:20
+)
+head(predictions)
+```
+
+
+```{r}
+# predicted_ids <- gene_argen_subset$predicted.id
+# names(predicted_ids) <- rownames(gene_argen_subset@meta.data) # names = cell barcodes
+
+
+# Add to Seurat object
+gene_argen <- AddMetaData(gene_argen, metadata = predictions)
+head(gene_argen)
+
+```
+
+
+
+```{r}
+
+custom_colors <- c(
+  "Ectoderm" = "blue",      # dark blue
+  "Endoderm" = "gold",      # Yellow
+  "EPI-like" = "darkgrey",       # Light gray
+  "ExE-like" = "forestgreen",      # Green
+  "hPGCLC" = "purple",        # Purple
+  "Mesoderm-1" = "tomato",    # Red-orange
+  "Mesoderm-2" = "deeppink"     # Pink/magenta
+)
+
+
+# Plot UMAP with mapped query cells
+dimplot1<- DimPlot(integrated_ref_data, reduction = "umap", group.by = "ident", label= TRUE) +
+  ggtitle("Reference annotations")+theme(aspect.ratio = 1) +  scale_color_manual(values = custom_colors)
+dimplot1
+
+
+ggsave(
+  filename=file.path(output_folder, "reference.png"),
+  plot = dimplot1,
+  width = 10,
+  height = 6
+)
+
+```
+```{r}
+gene_argen$predicted.id <- factor(gene_argen$predicted.id, levels = c(
+  "Ectoderm", "EPI-like", "Mesoderm-1", "Mesoderm-2", "Endoderm", "hPGCLC", "ExE-like"
+))
+
+dimplot2<-DimPlot(gene_argen, group.by = "predicted.id", split.by="orig.ident", label=TRUE) +
+  ggtitle("Integrated_gene_ref Projected Gene_argen Query Labels")+
+      theme(plot.title = element_text(size = 14))+
+  theme(aspect.ratio = 1) +  scale_color_manual(values = custom_colors)
+dimplot2
+
+ggsave(
+  filename=file.path(output_folder, "int_gene_ref_transferred_original_gene_argen.png"),
+  plot = dimplot2,
+  width = 7,
+  height = 4
+)
+
+#i dont use this. i only use after common cells in gene and transfer level
+```
+
+```{r}
+gene_argen
+```
+
+```{r}
+
+gene_argen$predicted.id <- factor(gene_argen$predicted.id, levels = c(
+  "Ectoderm", "EPI-like", "Mesoderm-1", "Mesoderm-2", "Endoderm", "hPGCLC", "ExE-like"
+))
+
+features_organized <- list(
+  Ectoderm = c("SOX2"),
+  EPIlike = c("NODAL", "GDF3"),
+  Mesoderm = c("TBXT","DLL3", "LHX1", "APLNR", "TBX6", "HAS2", "PDGFRA"),
+  Endoderm = c("SOX17", "PRDM1", "FOXA2", "GATA6"),
+  hPGCLC = c("CXCR4", "NANOS3", "TFAP2C" ),
+  TE = c("GATA3", "KRT7"),
+  Amnion = c("WNT6")
+)
+
+dotplot <- DotPlot(gene_argen, features = features_organized) +
+  scale_size(range = c(1, 10)) +
+  scale_color_gradientn(colors = c("blue", "red")) +
+  ggtitle("Gene Argen Filtered DotPlot of Gene Expression") +
+  RotatedAxis() + 
+  theme(
+    plot.title = element_text(size = 20, face = "bold", hjust = 0.5),
+    strip.text.x = element_text(size = 12),
+    panel.spacing = unit(0.7, "lines"),
+    plot.margin = margin(10, 10, 10, 10)
+  )
+
+dotplot
+
+
+output_folder <- "argentag_gene_figs"
+
+ggsave(
+  filename = paste0(output_folder,"/DotPlot_Gene_Expression_Clusters_gene_argen_filter.png"),
+  plot = dotplot,
+  width = 16,
+  height = 8
+)
+```
+```{r}
+output_folder <- "argentag_gene_figs"
+
+ggsave(
+  filename = paste0(output_folder,"/transferred_DotPlot_Gene_Expression_Clusters_gene_argen.png"),
+  plot = dotplot,
+  width = 13,
+  height = 5
+)
+```
+
+```{r}
+table(gene_argen$predicted.id)
+```
+
+
+```{r}
+saveRDS(gene_argen, file = "gene_argen.rds")
+
+```
+
+
+```{r}
+#save transcript counts matrix as csv
+ gene_counts_matrix <- GetAssayData(gene_argen, layer = "counts")
+ write.csv(as.matrix(gene_counts_matrix), file = "gene_argen.csv")
+```
+
+
+
+
+

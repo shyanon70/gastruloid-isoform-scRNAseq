@@ -1,0 +1,1382 @@
+---
+title: "Differential expression"
+author: "Shyanon Rai"
+date: "2025-04-16"
+output: html_document
+---
+
+```{r setup, include=FALSE}
+# Repo setup: all input/output files live in ../data (see data/README.md).
+# Scripts read and write files by bare filename, so we point the working
+# directory there. analysis_dir keeps a handle on this folder for helper scripts.
+analysis_dir <- normalizePath(".")
+knitr::opts_knit$set(root.dir = normalizePath("../data"))
+```
+
+
+
+```{r}
+suppressPackageStartupMessages({
+  library(Seurat)
+library(dplyr)
+library(tidyr)
+library(ggplot2)
+library(patchwork) 
+library(biomaRt)
+library(reshape2)
+library(tibble)
+library(pheatmap)
+library(stringr)
+library(ggsci)
+library(circlize)
+library(ComplexHeatmap)
+})
+```
+
+
+```{r}
+combined_seurat <- readRDS("combined_seurat.rds")
+
+combined_seurat
+```
+
+```{r}
+Assays(combined_seurat)
+```
+
+```{r}
+gene_counts <- GetAssayData(combined_seurat, layer = "counts")
+gene_counts[1:5, 1:5]
+```
+
+```{r}
+DefaultAssay(combined_seurat) <- "transcript"
+transcript_counts <- GetAssayData(combined_seurat, layer = "counts")
+transcript_counts[1:5, 1:5]
+```
+
+####Data preparation
+
+
+```{r}
+#common cells of gene and transcipts
+
+common_cells <- intersect(colnames(gene_counts), colnames(transcript_counts))
+
+gene_counts <- gene_counts[, common_cells]
+gene_counts[1:5,1:5]
+```
+
+```{r}
+dim(gene_counts)
+```
+
+```{r}
+transcript_counts <- transcript_counts[, common_cells]
+dim(transcript_counts)
+```
+
+
+
+```{r}
+# Create transcript-to-gene annotation from the GTF file
+# transcript_info <- create_transcript_info(
+#   gtf_path = "gencode.v44.annotation.gtf.gz",
+#   remove_version = TRUE
+# )
+# transcript_info
+```
+
+```{r}
+# Paste gene symbol and transcript ID together, like the matrix rownames
+# transcript_info$transcript_id <- paste(transcript_info$gene_name, transcript_info$transcript_id, sep = "-")
+# transcript_info
+```
+
+
+```{r}
+# Turn rownames of counts into a column for joining
+# transcript_ids <- data.frame(transcript_id = rownames(transcript_counts))
+# 
+# # # Left join: keep all transcript_ids from counts, fill missing info with NA
+# transcript_info<- transcript_ids %>%
+#   left_join(transcript_info, by = "transcript_id")
+# transcript_info
+```
+
+```{r}
+# Fill for missing transcript_name or gene_name
+
+# transcript_info$transcript_name <- ifelse(
+#   is.na(transcript_info$transcript_name),
+#   transcript_info$transcript_id,
+#   transcript_info$transcript_name
+# )
+# 
+# # Derive gene_name from transcript_id if missing:
+# # take everything before the first dash "-"
+# transcript_info$gene_name <- ifelse(
+#   is.na(transcript_info$gene_name) | transcript_info$gene_name == "",
+#   str_extract(transcript_info$transcript_id, "^[^-]+"), # Match from the start until the first dash, +gives all characters before the dash
+# 
+#   transcript_info$gene_name
+# )
+# transcript_info
+```
+
+```{r}
+#group by gene_name
+#na.omit(gene_id) → removes any NA values from that group’s gene_id column.
+#first(...) → takes the first element of what’s left.
+#so if a gene_id is missing, replace it with the first non-missing gene_id found in that group, else keep the existing gene_id value.
+
+# transcript_info <- transcript_info %>%
+#   group_by(gene_name) %>%
+#   mutate(
+#     gene_id = ifelse(is.na(gene_id) | gene_id == "",
+#                      first(na.omit(gene_id)),  # take the first available gene_id
+#                      gene_id)) %>% 
+#   ungroup()
+# 
+# 
+# transcript_info
+```
+
+
+```{r}
+# Replace underscores with dashes in rownames
+# rownames(transcript_counts) <- gsub("_", "-", rownames(transcript_counts))
+```
+
+
+```{r}
+# saveRDS(transcript_info, file = "transcript_info.rds")
+```
+
+```{r}
+transcript_info<- readRDS("transcript_info.rds")
+head(transcript_info)
+
+```
+
+
+```{r}
+DefaultAssay(combined_seurat) <- "transcript"
+cell_info <- data.frame(
+  cell_id = colnames(transcript_counts),
+  cell_type = combined_seurat$gene_predicted.id,
+  stringsAsFactors = FALSE
+)
+head(cell_info)
+```
+
+```{r}
+table(cell_info$cell_type)
+```
+
+---------------
+
+
+
+
+-----
+#### *FindallMarkers to filter*
+
+```{r}
+# Set the active identity class for differential expression analysis
+# This determines which groups will be compared in FindAllMarkers()
+
+Idents(combined_seurat) <- "transcript_predicted.id"
+table(Idents(combined_seurat))
+```
+
+
+
+```{r}
+#Fold Change=e^0.1≈1.105, 1-1.105=0.105
+#so 10.5% increase in expression between two groups.
+
+#min.pct = 0.10 means that a gene must be expressed in at least 10% of the cells in either of the two groups being compared to be considered for differential expression analysis.
+#pct.1 and pct.2 in the output indicate the percentage of cells expressing the gene in each group.
+
+DefaultAssay(combined_seurat)<-"transcript"
+tx_markers <- FindAllMarkers(
+  combined_seurat,
+  only.pos = FALSE,
+  logfc.threshold = 0,
+  min.pct = 0.1 # genes expressed in at least 10% of cells in either cluster
+)%>%
+  dplyr::rename(transcript_id = gene)
+
+head(tx_markers)
+
+#findall operates in normalized counts+finds cluster infor from the idents/metadata slot
+#these are not unique transcripts; the same transcript can appear in multiple clusters in DE results.
+```
+
+```{r}
+ saveRDS(tx_markers, file = "det_markers.rds")
+```
+
+```{r}
+tx_markers <- readRDS("det_markers.rds")
+head(tx_markers)
+```
+
+```{r}
+# Map transcript_ids of DE results and transcript_infoped
+transcript_markers <- left_join(
+  tx_markers,
+  transcript_info,
+  by = "transcript_id"
+)
+head(transcript_markers)
+```
+
+
+```{r}
+DefaultAssay(combined_seurat)<-"transcript"
+nrow(combined_seurat)
+n_distinct(transcript_markers$transcript_id)
+```
+
+```{r}
+table(table(str_remove(unique(transcript_markers$transcript_id), "-.*")))
+```
+
+```{r}
+table(transcript_markers$cluster)
+```
+
+
+```{r}
+length(unique(transcript_markers$transcript_id))
+length(unique(transcript_markers$gene_symbol))
+```
+
+```{r}
+# transcript_markers_multi <- transcript_markers %>%
+#   group_by(gene_symbol) %>%
+#   filter(
+#     n_distinct(transcript_id) >= 2,
+#     n_distinct(cluster) >= 2
+#   ) %>%
+#   ungroup()
+# transcript_markers_multi
+```
+
+
+```{r}
+table(table(str_remove(unique(transcript_markers$transcript_id), "-.*")))
+```
+
+```{r}
+table(transcript_markers$cluster)
+```
+
+```{r}
+length(unique(transcript_markers$gene_symbol))
+```
+
+```{r}
+table(combined_seurat$transcript_predicted.id)
+```
+
+
+```{r}
+#remove endoderm with very less cells 
+cells_to_keep <- combined_seurat$transcript_predicted.id != "Endoderm"
+gene_counts <- gene_counts[, cells_to_keep]
+transcript_counts <- transcript_counts[, cells_to_keep]
+combined_seurat <- combined_seurat[, cells_to_keep]
+
+```
+
+```{r}
+table(combined_seurat$transcript_predicted.id)
+```
+
+
+```{r}
+# Get unique transcript IDs from your DE results
+de_transcripts <- unique(transcript_markers$transcript_id)
+length(de_transcripts)  # Check how many DE transcripts you have
+
+# Filter transcript counts to only include DE trxanscripts
+transcript_counts_filtered <- transcript_counts[rownames(transcript_counts) %in% de_transcripts, ]
+dim(transcript_counts_filtered)
+```
+
+
+
+```{r}
+# Filter gene counts to only include genes that have DE transcripts
+# Extract gene names from DE transcripts (everything before the dash)
+de_genes <- transcript_info %>%
+  filter(transcript_id %in% de_transcripts) %>%
+  pull(gene_name) %>%
+  unique()
+gene_counts_filtered <- gene_counts[rownames(gene_counts) %in% de_genes, ]
+dim(gene_counts_filtered)
+```
+
+
+```{r}
+# Filter transcript_info to match
+transcript_info_filtered <- transcript_info %>%
+  filter(transcript_id %in% de_transcripts)
+dim(transcript_info_filtered)
+
+```
+
+
+```{r}
+library(ScIsoX)
+```
+
+```{r}
+ 
+DefaultAssay(combined_seurat) <- "transcript"
+cell_info <- data.frame(
+  cell_id = colnames(transcript_counts),
+  cell_type = combined_seurat$gene_predicted.id,
+  stringsAsFactors = FALSE
+)
+head(cell_info)
+```
+
+```{r}
+#get the transcript counts after filtering for DE transcripts 
+
+tx_counts_det <- transcript_counts[rownames(transcript_counts) %in% transcript_markers$transcript_id, ]
+dim(tx_counts_det)
+```
+
+```{r}
+tx_counts_det[1:5,1:5]
+```
+
+```{r}
+# write.csv(tx_counts_det, "tx_counts_det.csv")
+```
+
+```{r}
+# Create the SCHT object
+scht_obj_det<- create_scht(
+  gene_counts = gene_counts_filtered,
+  transcript_counts = transcript_counts_filtered,
+  transcript_info = transcript_info_filtered,
+  qc_params = list(
+    min_genes_per_cell =100, #min number of genes that must be expressed in a cell to retain that cell
+    max_genes_per_cell = 5000,
+    min_cells_expressing = 0.01,   #min fraction of cells a gene must be expressed in to retain that gene
+    min_expr = 1e-4 #Minimum mean expression value (per gene) required across all cells to retain that feature.
+  ),
+  cell_info = cell_info,
+  n_hvg = length(rownames(gene_counts_filtered)),
+  require_cell_type = TRUE,
+  verbose = FALSE,
+  sparsity_threshold = 0.4 #if 40% or more of values in my matrix are zero, use sparse storage.
+)
+
+#250 cells in the dataset have ~800 genes expressed.
+```
+
+```{r}
+ saveRDS(scht_obj_det, file = "scht_obj_det.rds")
+```
+
+```{r}
+scht_obj_det=readRDS("scht_obj_det.rds")
+scht_obj_det
+```
+
+```{r}
+# What is the structure overall?
+str(scht_obj_det$cell_type_matrices, max.level = 1)
+
+# What is element 1?
+class(scht_obj_det$cell_type_matrices[[1]])
+
+# What are the names?
+names(scht_obj_det$cell_type_matrices)
+```
+
+```{r}
+# #cell_type_matrices
+#     └── [[cell type]]        e.g. "Mesoderm-2"
+#             └── [[gene]]     e.g. "DOK4"
+#                     └── matrix [isoforms × cells]
+# Look at one gene in one cell type
+scht_obj_det$cell_type_matrices[["Mesoderm-2"]][["DOK4"]][, 1:5]
+
+```
+
+```{r}
+names(scht_obj_det$cell_type_matrices)
+```
+
+```{r}
+#get the transcript counts after filtering for DE transcripts 
+
+tx_counts_det <- transcript_counts[rownames(transcript_counts) %in% transcript_markers$transcript_id, ]
+dim(tx_counts_det)
+```
+
+```{r}
+tx_counts_det[1:5,1:5]
+```
+
+```{r}
+# write.csv(tx_counts_det, "tx_counts_det.csv")
+```
+
+```{r}
+all_genes=names(scht_obj_det$original_results)
+length(all_genes)
+```
+
+
+---
+```{r}
+sparsity_stats <- calculate_scht_sparsity(scht_obj_det, verbose = TRUE)
+
+#sparsity_stats
+```
+
+
+---
+
+####check if the ones that dropped were single isoform genes
+
+
+```{r}
+# Genes originally present
+genes_before <- transcript_info_filtered$gene_name %>% unique()
+
+# Genes retained in SCHT
+genes_after <- names(scht_obj_det$original_results)  # or slot(scht_obj_det, "genes") depending on class
+
+length(genes_before)
+length(genes_after)
+
+genes_dropped <- setdiff(genes_before, genes_after)
+length(genes_dropped)
+
+```
+
+```{r}
+isoform_counts_all <- transcript_info_filtered %>%
+  group_by(gene_name) %>%
+  summarise(n_isoforms = n_distinct(transcript_id)) %>%
+  ungroup()
+
+```
+
+
+```{r}
+isoform_counts_all <- isoform_counts_all %>%
+  mutate(
+    status = case_when(
+      gene_name %in% genes_after   ~ "retained",
+      gene_name %in% genes_dropped ~ "dropped",
+      TRUE ~ NA_character_
+    )
+  )
+
+table(isoform_counts_all$status)
+
+```
+
+```{r}
+ggplot(
+  isoform_counts_all %>% filter(!is.na(status)),
+  aes(x = n_isoforms, fill = status)
+) +
+  geom_histogram(bins = 40, alpha = 0.75, position = "identity", color = "white", linewidth = 0.2) +
+  scale_x_log10(breaks = c(1, 2, 5, 10, 20, 50)) +
+  scale_fill_manual(values = c("dropped" = "#E07B7B", "retained" = "#5BA4A4")) +
+  labs(
+    title = "Isoform counts per gene: retained vs dropped by SCHT",
+    x = "Number of isoforms per gene (log10 scale)",
+    y = "Number of genes",
+    fill = "SCHT status"
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(
+    panel.grid.minor = element_blank(),
+    legend.position = "inside",
+    legend.position.inside = c(0.85, 0.85)
+  )
+
+#save
+ggsave(
+  filename = "isoform_counts_retained_dropped.png",
+  width = 6,
+  height = 4,
+  dpi = 300
+)
+```
+
+
+```{r}
+# Launch interactive Shiny application
+# launch_coexpression_app(scht_obj_det)
+```
+
+---
+
+```{r}
+#use the function
+
+
+source(file.path(analysis_dir, "R/isoform_usage_functions.R"))
+```
+
+```{r}
+transcript_seurat = readRDS("transcript_argen.rds")
+transcript_seurat
+```
+
+```{r}
+all_genes=names(scht_obj_det$original_results)
+```
+
+```{r}
+cell_type_vec <- setNames(cell_info$cell_type, cell_info$cell_id)
+
+
+transcript_all_summarize <- bind_rows(
+  lapply(
+    all_genes,
+    summarise_gene_isoforms,
+    scht_obj = scht_obj_det,
+    transcript_seurat = transcript_seurat,
+    cell_type_vec = cell_type_vec
+  )
+)
+transcript_all_summarize
+```
+
+```{r}
+length(unique(transcript_all_summarize$gene))
+```
+
+
+```{r}
+#filter
+# filtered_summary_det <- filter_isoform_summary(
+#   transcript_summary = transcript_all_summarize,
+#     min_expr_cells_ct = 50, #total_expr_cells_ct, >20 cells express the gene in at least one cell type
+#     min_total_frac_ct = 0.1, #total_frac_cells_ct, >1% of cells in at least one cell type express the gene
+#     min_dominant_prop = 0.5#max_isoform_prop (based on he mean expr), dominant isoform must have >50% of the gene's expression in at least one cell type
+# )
+# filtered_summary_det
+```
+
+---
+```{r}
+ library(future)
+# 
+#  plan(multisession, workers = 8)
+# # 
+#  # Try complexity calculation
+#   tc_data_det <- suppressWarnings(
+#     calculate_isoform_complexity_metrics(
+#       scht_obj = scht_obj_det,
+#       data_driven_thresholds = TRUE,
+#       visualise = TRUE,
+#       verbose = FALSE
+#     )
+#   )
+#   tc_data_det
+```
+
+ 
+```{r}
+ # saveRDS(tc_data_det, file = "tc_data_det.rds")
+```
+
+
+```{r}
+tc_data_det <- readRDS("tc_data_det.rds")
+# tc_data_det
+```
+
+```{r}
+summary(tc_data_det)
+```
+
+```{r}
+tc_metrics_det <- tc_data_det$metrics
+head(tc_metrics_det)
+```
+
+```{r}
+# Per-cell-type heterogeneity breakdown for the 3 candidates
+for(g in c("DLL3", "TERF1", "DOK4")) {
+  cat("\n===", g, "===\n")
+  cat("Overall Metric 3:", tc_metrics_det %>% filter(gene == g) %>% pull(intra_cell_type_heterogeneity), "\n")
+  
+  # Per cell type JSD within type
+  ct_het <- sapply(names(scht_obj_det$cell_type_matrices), function(ct) {
+    mat <- scht_obj_det$cell_type_matrices[[ct]][[g]]
+    if(is.null(mat)) return(NA)
+    # proportion per cell
+    tots <- colSums(mat)
+    keep <- tots > 0
+    if(sum(keep) < 3) return(NA)
+    props <- sweep(mat[, keep, drop=FALSE], 2, tots[keep], "/")
+    # pairwise JSD between cells
+    n <- ncol(props)
+    jsds <- c()
+    for(i in 1:min(n, 50)) {
+      for(j in (i+1):min(n, 50)) {
+        if(j > n) break
+        p <- props[,i]; q <- props[,j]
+        m <- (p+q)/2
+        m[m==0] <- 1e-9
+        p[p==0] <- 1e-9; q[q==0] <- 1e-9
+        jsds <- c(jsds, sqrt(0.5*sum(p*log2(p/m)) + 0.5*sum(q*log2(q/m))))
+      }
+    }
+    mean(jsds, na.rm=TRUE)
+  })
+  print(round(ct_het, 4))
+}
+```
+
+```{r}
+for(g in c("DLL3", "DOK4")) {
+  cat("\n===", g, "===\n")
+  mat <- scht_obj_det$cell_type_matrices[["Ectoderm"]][[g]]
+  tots <- colSums(mat)
+  cat("Cells with >0 counts:", sum(tots > 0), "of", ncol(mat), "\n")
+}
+```
+
+
+```{r}
+sum(tc_metrics_det$inter_cell_type_specificity_class == "Cell-Type-Independent Isoform Expression")
+
+
+table(tc_metrics_det$inter_cell_type_specificity_class)
+# shows both counts clearly
+```
+
+
+```{r}
+cell_type_order <- c(
+  "Ectoderm",
+  "EPI-like",
+  "Mesoderm-1",
+  "Mesoderm-2",
+  "Endoderm",
+    "hPGCLC",
+  "ExE-like"
+)
+out_dir <- "isoform_profile"
+```
+
+
+
+
+```{r}
+top_genes <- tc_metrics_det %>%
+  arrange(desc(inter_cell_type_specificity)) %>%
+  head(20)
+
+spec_gene <- ggplot(top_genes,
+                    aes(x = reorder(gene, inter_cell_type_specificity),
+                        y = inter_cell_type_specificity,
+                        fill = inter_cell_type_specificity)) +  # map fill to value
+  geom_col() +
+  coord_flip() +
+  scale_fill_gradient(low = "#E1BEE7", high = "#4A148C") +  
+  labs(
+    title = "Top 20 Genes by Cell-Type Specificity",
+    x = NULL,
+    y = "Specificity (JSD)"
+  ) +
+  theme_minimal(base_size = 13) +
+  theme(
+    plot.title = element_text(face = "bold"),
+    panel.grid.major.y = element_blank(),
+    panel.grid.minor = element_blank(),
+    legend.position = "none"  # optional: hide legend since bars already show gradient
+  )
+
+spec_gene
+ output_folder <- "isoform_diversity_results"
+ ggsave(
+   filename = file.path(output_folder, "top20_genes_inter_cell_type_specificity.png"),
+   plot = spec_gene,
+   width = 6,
+   height = 4,
+   dpi = 300
+ )
+```
+
+
+2. ####complex gene and isoform profiles
+
+
+#### complex pattern 2
+
+```{r}
+# Find genes with Low Intra-cellular transcript Diversity + High Inter-cellular transcript Diversity
+
+complex_genes_2 <- find_complexity_pattern(
+  tc_metrics_det,
+  pattern = list(
+    
+      #intra_cellular_isoform_diversity_class = "Weak Isoform Co-expression",
+     # inter_cellular_isoform_diversity_class = "High Isoform Diversity",
+     intra_cell_type_heterogeneity_class = "Low Cellular Heterogeneity", # similar within cell types
+     inter_cell_type_specificity_class = "Cell-Type-Specific Isoform Expression" # differs by cell type
+    # intra_cell_type_heterogeneity_variability_class = "Consistent Heterogeneity Across Cell Types"
+       #inter_cell_type_difference_variability_class = "High Cell-Type Distinctions" #Do some pairs differ more than others
+     
+  ),
+  top_n = length(tc_metrics_det$gene),
+  sort_by = "inter_cell_type_specificity"   #rank
+)
+
+head(complex_genes_2)
+
+```
+
+
+
+
+```{r}
+#arrange the filtered genes by inter-cell-type specificity
+tc_metrics_complex_genes_2 <- tc_metrics_det %>%
+  filter(gene %in% complex_genes_2) %>%
+  arrange(desc(inter_cell_type_specificity))
+tc_metrics_complex_genes_2
+```
+
+
+```{r}
+#plot landscape
+
+landscape_plot <- plot_tc_landscape(
+  tc_results = tc_data_det,
+  y_metric = "inter_cell_type_specificity",
+  x_metric = "intra_cell_type_heterogeneity",
+  highlight_genes = head(complex_genes_2, 50),  # specify genes to highlight
+  point_transparency = 0.85,
+    use_thresholds = TRUE
+)
+
+# Display the plot
+print(landscape_plot)
+
+
+ggsave(
+  filename = file.path(output_folder, "landscape_complex_pattern2.png"),
+  plot = landscape_plot,
+  width = 13,
+  height = 10,
+  dpi = 300,
+  bg = "white"
+)
+```
+```{r}
+#also make 
+# Create density plot for complexity landscape
+density_plot <- plot_tc_density(
+  tc_results = tc_data_det,
+  x_metric = "inter_cellular_isoform_diversity",
+  y_metric = "inter_cell_type_specificity",
+  use_thresholds = TRUE
+)
+density_plot
+```
+
+
+```{r}
+for (g in head(complex_genes_2, 100)) {
+
+  if (!g %in% names(scht_obj_det$original_results)) next
+
+  # get isoforms for THIS gene
+  isoforms <- rownames(scht_obj_det$original_results[[g]])
+
+  # assign consistent colors
+  palette <- c("#4C72B0", "#DD8452", "#55A868", "#C44E52")
+
+  iso_colors <- setNames(
+    palette[1:length(isoforms)],
+    isoforms
+  )
+
+
+  p <- plot_isoform_transitions(
+    scht_obj = scht_obj_det,
+    gene = g,
+    cell_type_order = cell_type_order,
+    min_prop = 0.05,
+    smooth = TRUE
+  ) +
+  ylim(0, 1) +
+  scale_color_manual(values = iso_colors) +
+  scale_fill_manual(values = iso_colors) +
+  theme(
+    plot.title = element_text(size = 13, face = "bold"),  # shrink title
+    axis.title = element_text(size = 10.5),
+    axis.text.x = element_text(size = 11, angle = 45, hjust = 1),
+    axis.text.y = element_text(size = 11),
+    legend.title = element_text(size = 10),
+    legend.text = element_text(size = 12),
+    legend.position = "bottom",        # move to bottom
+    legend.direction = "vertical"      # stack entries vertically so long names don't overflow
+  )
+  
+  print(p)
+
+  ggsave(
+    filename = file.path("isoform_transitions", paste0(g, "_isoform_transitions.png")),
+    plot     = p,
+    width    = 4.5,
+    height   = 5,
+    dpi      = 300
+  )
+}
+  
+
+```
+
+
+```{r}
+lapply(head(complex_genes_2,10), function(g) {
+
+  if (!g %in% names(scht_obj_det$original_results)) {
+    return(NULL)
+  }
+
+  # get isoforms for THIS gene
+  isoforms <- rownames(scht_obj_det$original_results[[g]])
+
+  # Define colors dynamically
+  palette <- c("#6B8FD6", "#F0A676", "#55A868", "#C44E52")
+
+  iso_colors <- setNames(
+    palette[1:length(isoforms)],
+    isoforms
+  )
+
+  p <- plot_isoform_profile(
+    scht_obj_det,
+    gene = g,
+    cell_type_order = cell_type_order
+  ) +
+  scale_fill_manual(values = iso_colors) +
+  theme(
+    plot.title = element_text(size = 11, face = "bold"),  # shrink title
+    axis.title = element_text(size = 10.5),
+    axis.text.x = element_text(size = 10, angle = 45, hjust = 1),
+    axis.text.y = element_text(size = 10),
+    legend.title = element_text(size = 10),
+    legend.text = element_text(size = 12),
+    legend.position = "bottom",        # move to bottom
+    legend.direction = "vertical"      # stack entries vertically so long names don't overflow
+  )
+  
+  print(p)
+  
+  ggsave(
+    filename = file.path("isoform_profiles", paste0(g, "_isoform_profile.png")),
+    plot     = p,
+    width    = 4,
+    height   = 4,
+    dpi      = 300
+  )
+})
+```
+
+```{r}
+"DLL3" %in% names(scht_obj_det$original_results)
+```
+
+```{r}
+genes_to_plot <- c("DLL3","DOK4","TERF1")
+
+DefaultAssay(combined_seurat) <- "transcript"
+
+for(g in genes_to_plot){
+
+  # skip if gene missing
+  if(!g %in% names(scht_obj_det$original_results)) next
+
+  # extract isoforms
+  scht_res <- scht_obj_det$original_results[[g]]
+
+  # skip if empty
+  if(is.null(scht_res) || length(scht_res) == 0) {
+    message(paste(g, "has no isoforms after filtering"))
+    next
+  }
+
+scht_tx <- rownames(scht_res)
+
+
+  p <- FeaturePlot(
+    combined_seurat,
+    features = scht_tx,
+    reduction = "umap_gene",
+    order = TRUE
+  )
+
+  print(p)
+}
+
+```
+
+```{r}
+# Get isoform proportions per cell type for your candidate genes
+genes_of_interest <- c("DLL3", "TERF1", "DOK4")
+
+for (g in genes_of_interest) {
+  cat("\n===", g, "===\n")
+  
+  # JSD score from metrics
+  cat("JSD:", tc_metrics_det %>% filter(gene == g) %>% pull(inter_cell_type_specificity), "\n")
+  
+  # Isoform proportions per cell type
+  result <- ScIsoX:::.calculate_inter_cell_type_specificity(scht_obj_det, g)
+  cat("Cell type props:\n")
+  print(result$cell_type_props)
+}
+```
+
+
+---
+
+###GOTERM
+
+```{r}
+library(clusterProfiler)
+library(org.Hs.eg.db)
+library(dplyr)
+
+genes_of_interest <- c("DLL3", "DOK4", "TERF1")
+
+# Convert gene symbols to Entrez IDs
+gene_df <- bitr(
+  genes_of_interest,
+  fromType = "SYMBOL",
+  toType = "ENTREZID",
+  OrgDb = org.Hs.eg.db
+)
+
+# Run GO enrichment (Biological Process)
+ego <- enrichGO(
+  gene          = gene_df$ENTREZID,
+  OrgDb         = org.Hs.eg.db,
+  ont           = "BP",
+  pAdjustMethod = "BH",
+  readable      = TRUE
+)
+
+# View results
+head(ego)
+
+# Optional: visualize
+barplot(ego, showCategory = 10)
+```
+
+```{r}
+library(GO.db)
+library(org.Hs.eg.db)
+library(AnnotationDbi)
+library(dplyr)
+
+genes <- c("DLL3", "DOK4", "TERF1")
+
+# Step 1: get GO IDs
+go_df <- AnnotationDbi::select(
+  org.Hs.eg.db,
+  keys = genes,
+  keytype = "SYMBOL",
+  columns = c("GOALL", "ONTOLOGYALL")
+)
+
+# Step 2: filter Biological Process
+go_bp <- go_df %>%
+  filter(ONTOLOGYALL == "BP") %>%
+  distinct(SYMBOL, GOALL)
+
+# Step 3: map GO ID → term name
+go_terms <- AnnotationDbi::select(
+  GO.db,
+  keys = unique(go_bp$GOALL),
+  keytype = "GOID",
+  columns = "TERM"
+)
+
+# Step 4: merge
+go_bp <- left_join(go_bp, go_terms, by = c("GOALL" = "GOID"))
+
+go_bp
+```
+```{r}
+go_bp %>% group_by(SYMBOL) %>% slice_head(n = 5)
+```
+
+```{r}
+library(ggplot2)
+library(dplyr)
+
+# take top GO terms per gene
+go_plot <- go_bp %>%
+  group_by(SYMBOL) %>%
+  slice_head(n = 4) %>%   # show top 4 per gene
+  ungroup()
+
+# plot
+p <-ggplot(go_plot, aes(x = SYMBOL, y = TERM)) +
+  geom_tile(fill = "#4A148C") +
+  geom_text(label = "•", size = 5, color = "white") +
+  theme_minimal(base_size = 12) +
+  labs(
+    title = "Gene-specific GO Biological Processes",
+    x = "Gene",
+    y = "GO Term"
+  ) +
+  theme(
+    axis.text.x = element_text(face = "bold"),
+    axis.text.y = element_text(size = 10, face = "bold"),
+    panel.grid = element_blank(),
+    plot.title = element_text(size = 9, face = "bold", hjust = 0.5)
+  )
+
+print(p)
+
+# save
+ggsave(
+  filename = "GO_terms_heatmap.png",
+  plot = p,
+  width = 6,
+  height = 5,
+  dpi = 300
+)
+```
+
+---
+
+####Upset plot
+
+
+```{r}
+library(UpSetR)
+
+upset_data_all <- tc_metrics_complex_genes_2%>%
+  dplyr::select(gene, ends_with("_class")) %>%
+  mutate(
+    "High Inter-cellular Isoform Diversity" = inter_cellular_isoform_diversity_class == "High Isoform Diversity",
+    "Low Inter-cellular Isoform Diversity" = inter_cellular_isoform_diversity_class == "Low Isoform Diversity",
+    
+    "High Intra-cellular Isoform Diversity" = intra_cellular_isoform_diversity_class == "Strong Isoform Co-expression",
+    "Low Intra-cellular Isoform Diversity" = intra_cellular_isoform_diversity_class == "Weak Isoform Co-expression",
+    
+    "High Cell-type Specificity" = inter_cell_type_specificity_class == "Cell-Type-Specific Isoform Expression",
+    "Low Cell-type Specificity" = inter_cell_type_specificity_class == "Cell-Type-Independent Isoform Expression",
+    
+    "High Difference Variability" = inter_cell_type_difference_variability_class == "High Cell-Type Distinctions",
+    "Low Difference Variability" = inter_cell_type_difference_variability_class == "Low Cell-Type Distinctions",
+    
+    
+    "High Intra-cell-type Heterogeneity" = intra_cell_type_heterogeneity_class == "High Cellular Heterogeneity",
+    "Low Intra-cell-type Heterogeneity" = intra_cell_type_heterogeneity_class == "Low Cellular Heterogeneity",
+    
+    
+    "High Intra-cell-type Heterogeneity Variability"= intra_cell_type_heterogeneity_variability_class == "Variable Heterogeneity Across Cell Types",
+    "Low Intra-cell-type Heterogeneity Variability"  = intra_cell_type_heterogeneity_variability_class == "Consistent Heterogeneity Across Cell Types",
+    
+    "High Cell-type-specific Co-expression Variability" = cell_type_coexpression_variability_class == "Cell-Type-Adaptive Co-expression",
+    "Low Cell-type-specific Co-expression Variability" = cell_type_coexpression_variability_class == "Cell-Type-Consistent Co-expression"
+    
+    
+  ) %>%
+  dplyr::select(gene,
+                "High Inter-cellular Isoform Diversity", "Low Inter-cellular Isoform Diversity",
+                 "High Intra-cellular Isoform Diversity", "Low Intra-cellular Isoform Diversity",
+                "High Cell-type Specificity", "Low Cell-type Specificity",
+                "High Difference Variability", "Low Difference Variability",
+                "High Intra-cell-type Heterogeneity", "Low Intra-cell-type Heterogeneity",
+                "High Intra-cell-type Heterogeneity Variability", "Low Intra-cell-type Heterogeneity Variability",
+                "High Cell-type-specific Co-expression Variability", "Low Cell-type-specific Co-expression Variability" 
+                
+                )
+
+# Convert TRUE/FALSE to 1/0 for UpSetR
+upse_all_numeric <- upset_data_all %>%
+  mutate(across(-gene, as.integer))
+
+upse_all_numeric
+```
+
+```{r}
+output_folder <- "isoform_diversity_results"
+
+png(filename = file.path(output_folder, "upset_all_isoform_diversity_analysis.png"),
+  width = 8, height = 7, units = "in", res = 300)
+
+upset_all= UpSetR::upset(
+  upse_all_numeric,
+  sets = c( "High Inter-cellular Isoform Diversity", "Low Inter-cellular Isoform Diversity",
+                 "High Intra-cellular Isoform Diversity", "Low Intra-cellular Isoform Diversity",
+                "High Cell-type Specificity", "Low Cell-type Specificity",
+                "High Difference Variability", "Low Difference Variability",
+                "High Intra-cell-type Heterogeneity", "Low Intra-cell-type Heterogeneity",
+                "High Intra-cell-type Heterogeneity Variability", "Low Intra-cell-type Heterogeneity Variability",
+                "High Cell-type-specific Co-expression Variability", "Low Cell-type-specific Co-expression Variability" 
+  ),
+  order.by = "freq",
+  main.bar.color = "steelblue",
+  sets.bar.color = "darkgreen"
+)
+print(upset_all)
+grid::grid.text(
+  "Isoform Switching Gene Patterns",
+  x = 0.5, y = 0.98, gp = grid::gpar(fontsize = 16, fontface = "bold")
+)
+dev.off()
+```
+
+```{r}
+print(upset_all)
+grid::grid.text(
+  "All Genes Isoform Diversity Analysis",
+  x = 0.5, y = 0.98, gp = grid::gpar(fontsize = 16, fontface = "bold")
+)
+```
+
+
+
+```{r}
+# Check if DLL3 and TERF1 are in your metrics at all
+check_genes <- c("DLL3", "TERF1")
+
+tc_metrics_det %>%
+  filter(gene %in% check_genes) %>%
+  dplyr::select(gene, 
+         inter_cell_type_specificity,
+         inter_cell_type_specificity_class,
+         n_isoforms,
+         inter_cellular_isoform_diversity)
+```
+
+plin2, hsep1
+
+bud31? cenpx?, COX20, ACAA2, RNPS1, 
+
+
+
+```{r}
+# Create radar chart for selected genes
+radar_plot <- plot_complexity_radar(
+  tc_metrics = tc_metrics_complex_genes_2,
+  genes = complex_genes_2,  # Compare up to 5 genes
+  scale_type = "per_metric"  # Options: "global", "per_metric", or "none"
+)
+radar_plot
+```
+
+```{r}
+# Filter the metrics slot to only complex genes, keep the object structure intact
+tc_data_det_complex <- tc_data_det
+tc_data_det_complex$metrics <- tc_data_det$metrics %>%
+  filter(gene %in% tc_metrics_complex_genes_2$gene)
+
+```
+
+```{r}
+# Create radar charts for a single gene across cell types
+# single_gene_radar <- plot_single_gene_radar_cell_type(
+#   tc_results = tc_data_det_complex,
+#   gene_name = complex_genes_2[1],
+#   metrics = NULL,  # NULL will use default metrics, or specify custom metrics
+#   scale_values = TRUE
+# )
+# single_gene_radar
+```
+
+
+```{r}
+
+# Compare multiple genes across cell types with radar charts
+multi_gene_radar <- plot_compare_multiple_genes_radar_cell_type(
+  tc_results = tc_data_det_complex,
+  gene_names = c("DLL3", "DOK4", "TERF1"),
+  cell_types = NULL,  # NULL will auto-detect, or specify cell types
+  metrics = NULL,  # NULL will use default metrics
+  scale_type = "per_cell_type",  # Options: "global" or "per_cell_type"
+  ncol = 3  # Number of columns in the grid layout
+)
+multi_gene_radar
+```
+
+```{r}
+# Create ridge plots for visualising complexity distributions
+ridge_plot <- plot_complexity_ridges(
+  tc_results = tc_data_det,
+  type = "global",  # Options: "global" or "cell_type"
+  metrics = NULL  # NULL will use all metrics, or specify a subset
+
+)
+ridge_plot
+```
+
+```{r}
+# Create ridge plots for visualising complexity distributions
+ridge_plot <- plot_complexity_ridges(
+  tc_results = tc_data_det_complex,
+  type = "global",  # Options: "global" or "cell_type"
+  metrics = NULL,  # NULL will use all metrics, or specify a subset
+
+)
+ridge_plot
+```
+
+```{r}
+# Create ridge plots for visualising complexity distributions
+ridge_plot <- plot_complexity_ridges(
+  tc_results = tc_data_det,
+  type = "cell_type",  # Options: "global" or "cell_type",
+  n_celltypes = 6, # show top 5 cell types with highest metric values
+  metrics = NULL
+)
+ridge_plot
+```
+
+```{r}
+# Now pass the properly structured object
+ridge_plot <- plot_complexity_ridges(
+  tc_results = tc_data_det_complex,
+  type = "cell_type",  # Options: "global" or "cell_type",
+  n_celltypes = 6, # show top 5 cell types with highest metric values
+  metrics = NULL
+)
+ridge_plot
+```
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+---
+```{r}
+
+# Analyse SCHT sparsity and memory efficiency
+sparsity_stats <- calculate_scht_sparsity(scht_obj_det)
+print(sparsity_stats)
+
+# Compare with cell type-specific analysis
+ct_sparsity <- calculate_ct_scht_sparsity(scht_obj_det)
+
+# Generate comprehensive QC report
+generate_qc_report(
+  scht_obj = scht_obj_det,
+  output_dir = "qc_reports",
+  dataset_name = "my_dataset"
+)
+
+# Analyse sparsity across different data representations
+sparsity_comparison <- analyse_sparsity_for_table(
+  gene_counts = gene_counts_filtered,
+  transcript_counts = transcript_counts_filtered,
+  transcript_info = transcript_info_filtered,
+  scht_obj = scht_obj_det,
+  dataset_name = "Blood Cell Example Data"
+)
+```
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

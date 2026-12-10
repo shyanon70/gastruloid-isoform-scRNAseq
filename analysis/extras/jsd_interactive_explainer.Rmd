@@ -1,0 +1,177 @@
+---
+title: "JSD Interactive Explainer"
+output:
+  flexdashboard::flex_dashboard:
+    theme:
+      bg: "#f5f0eb"
+      fg: "#1a1a1a"
+      primary: "#c0392b"
+      base_font: !expr bslib::font_google("IBM Plex Sans")
+    orientation: rows
+    vertical_layout: fill
+runtime: shiny
+---
+
+```{r setup, include=FALSE}
+library(flexdashboard)
+library(shiny)
+library(ggplot2)
+library(dplyr)
+```
+
+Row {data-height=180}
+-------------------------------------
+
+### Cell type A (Mesoderm) {style="background-color: #fdf6f0; border-left: 4px solid #c0392b;"}
+
+```{r}
+sliderInput("iso1_A", "iso-1", min = 0, max = 1, value = 0.80, step = 0.01, width = "100%")
+sliderInput("iso2_A", "iso-2", min = 0, max = 1, value = 0.20, step = 0.01, width = "100%")
+
+# Keep iso-1 + iso-2 = 1 for A
+observe({
+  updateSliderInput(session, "iso2_A", value = round(1 - input$iso1_A, 2))
+})
+observeEvent(input$iso2_A, {
+  updateSliderInput(session, "iso1_A", value = round(1 - input$iso2_A, 2))
+}, ignoreInit = TRUE)
+```
+
+### Cell type B (Ectoderm) {style="background-color: #f0f4fd; border-left: 4px solid #2c6fad;"}
+
+```{r}
+sliderInput("iso1_B", "iso-1", min = 0, max = 1, value = 0.20, step = 0.01, width = "100%")
+sliderInput("iso2_B", "iso-2", min = 0, max = 1, value = 0.80, step = 0.01, width = "100%")
+
+observe({
+  updateSliderInput(session, "iso2_B", value = round(1 - input$iso1_B, 2))
+})
+observeEvent(input$iso2_B, {
+  updateSliderInput(session, "iso1_B", value = round(1 - input$iso2_B, 2))
+}, ignoreInit = TRUE)
+```
+
+Row {data-height=500}
+-------------------------------------
+
+### Isoform Usage Distribution
+
+```{r}
+renderPlot({
+  pA <- input$iso1_A
+  pB <- input$iso1_B
+
+  # Generate beta-like distributions centered on isoform proportions
+  make_density_df <- function(p, label, color) {
+    # Use a mixture of two normals to simulate per-cell isoform usage
+    set.seed(42)
+    n <- 5000
+    x <- c(rnorm(n * p,     mean = p,     sd = 0.08),
+            rnorm(n * (1-p), mean = (1-p), sd = 0.08))
+    x <- pmax(pmin(x, 1), 0)
+    data.frame(x = x, label = label, color = color)
+  }
+
+  dfA <- make_density_df(pA, "Mesoderm (A)", "#c0392b")
+  dfB <- make_density_df(pB, "Ectoderm (B)",  "#2c6fad")
+  df  <- bind_rows(dfA, dfB)
+
+  ggplot(df, aes(x = x, fill = label, color = label)) +
+    geom_density(alpha = 0.25, linewidth = 1.2) +
+    scale_color_manual(values = c("Mesoderm (A)" = "#c0392b", "Ectoderm (B)" = "#2c6fad"),
+                       name = NULL) +
+    scale_fill_manual(values  = c("Mesoderm (A)" = "#c0392b", "Ectoderm (B)" = "#2c6fad"),
+                      name = NULL) +
+    scale_x_continuous(breaks = seq(0, 1, 0.2), limits = c(0, 1)) +
+    labs(x = "Isoform usage per cell (iso-1)", y = "Probability density") +
+    theme_minimal(base_size = 14) +
+    theme(
+      panel.background  = element_rect(fill = "#f5f0eb", color = NA),
+      plot.background   = element_rect(fill = "#f5f0eb", color = NA),
+      legend.position   = "top",
+      legend.text       = element_text(size = 13),
+      panel.grid.minor  = element_blank(),
+      panel.grid.major  = element_line(color = "#e0d8d0")
+    )
+}, bg = "#f5f0eb")
+```
+
+### JSD Math {data-width=320}
+
+```{r}
+renderUI({
+  pA <- c(input$iso1_A, input$iso2_A)
+  pB <- c(input$iso1_B, input$iso2_B)
+  M  <- (pA + pB) / 2
+
+  kl <- function(p, q) sum(p * log2(p / q + 1e-12))
+  klAM <- kl(pA, M)
+  klBM <- kl(pB, M)
+  jsd  <- sqrt(0.5 * klAM + 0.5 * klBM)
+
+  tagList(
+    tags$div(style = "font-family: 'IBM Plex Mono', monospace; padding: 16px;",
+
+      tags$h4(style = "color: #c0392b; margin-top:0;", "A: Mesoderm"),
+      tags$p(style = "margin:0; font-size:15px;",
+             sprintf("[%.2f, %.2f]", pA[1], pA[2])),
+
+      tags$hr(style = "border-color:#d0c8c0; margin: 10px 0;"),
+
+      tags$h4(style = "color: #2c6fad; margin-top:0;", "B: Ectoderm"),
+      tags$p(style = "margin:0; font-size:15px;",
+             sprintf("[%.2f, %.2f]", pB[1], pB[2])),
+
+      tags$hr(style = "border-color:#d0c8c0; margin: 10px 0;"),
+
+      tags$h4(style = "margin-top:0;", "M: midpoint"),
+      tags$p(style = "color:#888; font-size:12px; margin:0;", "(A + B) / 2"),
+      tags$p(style = "margin:4px 0 0; font-size:15px;",
+             sprintf("[%.2f, %.2f]", M[1], M[2])),
+
+      tags$hr(style = "border-color:#d0c8c0; margin: 10px 0;"),
+
+      tags$h4(style = "margin-top:0;", "KL(A \u2225 M)"),
+      tags$p(style = "color:#888; font-size:11px; margin:0;", "\u03A3 A \u00B7 log\u2082(A / M)"),
+      tags$p(style = "font-size:16px; font-weight:bold; margin:4px 0 0;",
+             sprintf("%.3f", klAM)),
+
+      tags$hr(style = "border-color:#d0c8c0; margin: 10px 0;"),
+
+      tags$h4(style = "margin-top:0;", "KL(B \u2225 M)"),
+      tags$p(style = "color:#888; font-size:11px; margin:0;", "\u03A3 B \u00B7 log\u2082(B / M)"),
+      tags$p(style = "font-size:16px; font-weight:bold; margin:4px 0 0;",
+             sprintf("%.3f", klBM))
+    )
+  )
+})
+```
+
+Row {data-height=100}
+-------------------------------------
+
+### JSD(A ∥ B) — inter-cell-type specificity
+
+```{r}
+renderUI({
+  pA <- c(input$iso1_A, input$iso2_A)
+  pB <- c(input$iso1_B, input$iso2_B)
+  M  <- (pA + pB) / 2
+  kl <- function(p, q) sum(p * log2(p / q + 1e-12))
+  jsd <- sqrt(0.5 * kl(pA, M) + 0.5 * kl(pB, M))
+
+  tags$div(
+    style = "display:flex; align-items:center; justify-content:space-between;
+             padding: 12px 20px; background:#eef2fb;
+             border: 2px solid #2c6fad; border-radius:8px; height:100%;",
+    tags$div(
+      tags$p(style = "margin:0; font-weight:700; font-size:16px;",
+             "JSD(A \u2225 B)"),
+      tags$code(style = "font-size:13px; color:#555;",
+                "sqrt( \u00BD KL(A\u2225M) + \u00BD KL(B\u2225M) )")
+    ),
+    tags$span(style = "font-size:32px; font-weight:700; color:#2c6fad;",
+              sprintf("%.3f", jsd))
+  )
+})
+```
